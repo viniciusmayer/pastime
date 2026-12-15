@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.auth.deps import require_user
+from app.database import get_db
+from app.models import User
+from app.ranking.engine import RANKING_PRESETS, recalculate_user_ranking
+from app.schemas import RankingConfigOut, RankingConfigUpdateIn, RankingWeights, RecalculateResultOut
+from app.seed import ensure_default_ranking_config
+
+router = APIRouter(prefix="/api/ranking", tags=["ranking"])
+
+
+@router.get("/presets")
+def get_ranking_presets(_user: User = Depends(require_user)):
+    return [
+        {
+            "key": key,
+            "label": data["label"],
+            "description": data["description"],
+            "min_votes_filter": data["min_votes_filter"],
+            "weights": data["weights"],
+        }
+        for key, data in RANKING_PRESETS.items()
+    ]
+
+
+@router.get("/config", response_model=RankingConfigOut)
+def get_my_ranking_config(
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    cfg = ensure_default_ranking_config(db, user)
+    db.commit()
+    return RankingConfigOut(
+        preset_name=cfg.preset_name,
+        weights=RankingWeights.model_validate(cfg.weights_json or {}),
+        min_votes_filter=cfg.min_votes_filter,
+        updated_at=cfg.updated_at,
+    )
+
+
+@router.put("/config", response_model=RecalculateResultOut)
+def update_my_ranking_config(
+    payload: RankingConfigUpdateIn,
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    cfg = ensure_default_ranking_config(db, user)
+    cfg.preset_name = payload.preset_name
+    cfg.weights_json = payload.weights.model_dump()
+    cfg.min_votes_filter = payload.min_votes_filter
+    db.commit()
+    db.refresh(cfg)
+
+    titles_ranked, duration_ms = recalculate_user_ranking(db, user)
+
+    return RecalculateResultOut(
+        titles_ranked=titles_ranked,
+        duration_ms=duration_ms,
+        config=RankingConfigOut(
+            preset_name=cfg.preset_name,
+            weights=RankingWeights.model_validate(cfg.weights_json),
+            min_votes_filter=cfg.min_votes_filter,
+            updated_at=cfg.updated_at,
+        ),
+    )
+
+
+@router.post("/recalculate", response_model=RecalculateResultOut)
+def trigger_my_recalculation(
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    cfg = ensure_default_ranking_config(db, user)
+    db.commit()
+    titles_ranked, duration_ms = recalculate_user_ranking(db, user)
+    return RecalculateResultOut(
+        titles_ranked=titles_ranked,
+        duration_ms=duration_ms,
+        config=RankingConfigOut(
+            preset_name=cfg.preset_name,
+            weights=RankingWeights.model_validate(cfg.weights_json or {}),
+            min_votes_filter=cfg.min_votes_filter,
+            updated_at=cfg.updated_at,
+        ),
+    )

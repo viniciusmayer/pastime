@@ -1,23 +1,81 @@
-# project setup
-```
-git clone https://github.com/viniciusmayer/imdbsurfer.git
-cd imdbsurfer
-virtualenv -p python3 .
-source bin/activate
-pip install django psycopg2-binary
-python3 manage.py migrate
-python3 manage.py createsuperuser
-python3 manage.py runserver
+# IMDBSurfer v2
+
+Plataforma web **multi-fonte** e **multi-usuário** para descoberta e ranqueamento personalizado de filmes e séries, com extração agendada via jobs em Python.
+
+> O código original da v1 (Django + Scrapy) foi preservado em [`legacy/`](./legacy).
+
+## Principais Recursos
+
+- **Extração multi-fonte em Python (com jobs configuráveis via Cron)**:
+  - **IMDb (Datasets Oficiais Diários)**: baixa `title.basics.tsv.gz` e `title.ratings.tsv.gz` de `datasets.imdbws.com` (sem scraping frágil).
+  - **TMDb API**: pôsteres, títulos/sinopses em PT-BR, plataformas de streaming no Brasil (JustWatch) e nota TMDb.
+  - **MDBList API**: agrega em uma única chamada por título as notas de **Rotten Tomatoes (Críticos e Audiência)**, **Metacritic**, **Letterboxd** e **Trakt**.
+  - **OMDb API**: fonte alternativa/fallback para Rotten Tomatoes e Metacritic.
+  - **Trakt API**: integração oficial com foco em engajamento de filmes e séries.
+- **Ranking configurável por usuário**:
+  - Tela **"Meus Critérios"** para escolher relevância (`Desativado`, `Baixo`, `Médio`, `Alto`) por fonte de avaliação e por metadado (ano de lançamento, volume de votos em escala logarítmica e duração), incluindo **direção** (ex.: *mais antigo é melhor* vs *mais recente é melhor*).
+  - Tratamento justo de valores ausentes (títulos sem nota em alguma fonte não são penalizados).
+  - Recálculo imediato ao salvar as configurações, exibindo variação (`score_delta`) e detalhamento do cálculo por título.
+- **Controle por usuário ("Já assisti")**:
+  - Cada usuário marca independentemente **Já assisti**, **Quero assistir (Watchlist)** ou **Ignorar**.
+- **Autenticação via Google OAuth 2.0 + Painel Admin**:
+  - Login com conta Google.
+  - Usuário **`viniciusmayer@gmail.com`** pré-configurado automaticamente como `admin` na inicialização.
+  - Painel exclusivo para administradores configurarem expressões **Cron**, parâmetros por fonte, dispararem execuções manuais ("Executar agora") e inspecionarem logs de execução.
+
+---
+
+## Como Rodar com Docker Compose (Recomendado)
+
+### 1. Configurar variáveis de ambiente
+
+Copie o arquivo de exemplo:
+
+```bash
+cp .env.example .env
 ```
 
-# database setup
+Edite o `.env` conforme necessário:
+- **Para testar localmente na hora (sem credenciais Google ainda)**: deixe `DEV_AUTH_BYPASS=true`. Na tela de login haverá um botão de acesso rápido para `viniciusmayer@gmail.com (Admin)` ou qualquer outro e-mail.
+- **Para ativar Login com Google**:
+  1. Acesse [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials).
+  2. Crie um **OAuth 2.0 Client ID** (tipo *Web application*).
+  3. Adicione em *Authorized redirect URIs*:
+     - `http://localhost:5173/api/auth/google/callback` (o Nginx/Vite faz proxy de `/api/` para o backend, mantendo tudo na mesma origem).
+  4. Preencha `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` no `.env` e mude `DEV_AUTH_BYPASS=false` em produção.
+- **Chaves gratuitas das fontes extras** (o extrator **IMDb** já funciona sem nenhuma API key!):
+  - `TMDB_API_KEY`: https://www.themoviedb.org/settings/api
+  - `MDBLIST_API_KEY`: https://mdblist.com/preferences/ *(1.000 req/dia grátis — traz RT Críticos, RT Audiência, Metacritic, Letterboxd e Trakt)*
+  - `OMDB_API_KEY`: https://www.omdbapi.com/apikey.aspx *(opcional/fallback)*
+  - `TRAKT_CLIENT_ID`: https://trakt.tv/oauth/applications *(opcional)*
+
+### 2. Subir a aplicação
+
+```bash
+docker compose up --build
 ```
-docker run -d --name postgres -e POSTGRES_PASSWORD=p0stgr3s -v ${HOME}/postgres-data/:/var/lib/postgresql/data -p 5432:5432 postgres
-docker run -p 80:80 -e 'PGADMIN_DEFAULT_EMAIL=viniciusmayer@gmail.com' -e 'PGADMIN_DEFAULT_PASSWORD=p0stgr3s' --name pgadmin -d dpage/pgadmin4
-docker inspect postgres -f "{{json .NetworkSettings.Networks }}"
-docker exec -it postgres bash
-psql -U postgres
-CREATE USER imdbsurfer WITH ENCRYPTED PASSWORD '1mdbsurf3r';
-CREATE DATABASE imdbsurfer;
-GRANT ALL PRIVILEGES ON DATABASE imdbsurfer TO imdbsurfer;
+
+Serviços disponíveis:
+- **Frontend Web**: http://localhost:5173
+- **Backend API / Swagger Docs**: http://localhost:8000/docs
+- **PostgreSQL**: `localhost:5432`
+- **Worker (APScheduler + Extratores)**: roda em background sincronizando os cronjobs configurados no painel admin.
+
+### 3. Primeira carga de dados
+
+1. Acesse http://localhost:5173 e entre como `viniciusmayer@gmail.com` (**Admin**).
+2. Abra a aba **Fontes & Cronjobs**.
+3. Clique em **Executar agora** na fonte **IMDb (Datasets Oficiais)** para popular a base inicial de filmes e séries.
+4. Em seguida, execute **TMDb** e **MDBList** (após informar as chaves no `.env`) para enriquecer pôsteres, streaming e notas de Rotten Tomatoes, Metacritic, Letterboxd e Trakt.
+
+---
+
+## Executando os Testes Automatizados (Backend)
+
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate | Linux/Mac: source .venv/bin/activate
+pip install -r requirements.txt
+pytest -v
 ```

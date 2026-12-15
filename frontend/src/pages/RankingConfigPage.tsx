@@ -1,0 +1,409 @@
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, CheckCircle2, RefreshCw, Sparkles } from 'lucide-react';
+import { api } from '../api/client';
+import type {
+  Direction,
+  RankingPreset,
+  RankingWeights,
+  RecalculateResult,
+  RelevanceLevel,
+} from '../types';
+import type { PageKey } from '../components/Layout';
+
+const LEVELS: { value: RelevanceLevel; label: string; badge: string }[] = [
+  { value: 'off', label: 'Desativado', badge: '0x' },
+  { value: 'low', label: 'Baixo', badge: '1x' },
+  { value: 'medium', label: 'Médio', badge: '2x' },
+  { value: 'high', label: 'Alto', badge: '3x' },
+];
+
+const RATING_ROWS: {
+  key: keyof RankingWeights;
+  title: string;
+  subtitle: string;
+  accent: string;
+}[] = [
+  {
+    key: 'imdb_rating',
+    title: 'IMDb',
+    subtitle: 'Nota do público geral mundial (0–10)',
+    accent: 'text-amber-300',
+  },
+  {
+    key: 'rt_critics',
+    title: 'Rotten Tomatoes — Críticos',
+    subtitle: 'Consenso da crítica especializada (Tomatometer %)',
+    accent: 'text-red-300',
+  },
+  {
+    key: 'rt_audience',
+    title: 'Rotten Tomatoes — Audiência',
+    subtitle: 'Aprovação do público no Rotten Tomatoes (%)',
+    accent: 'text-orange-300',
+  },
+  {
+    key: 'metacritic',
+    title: 'Metacritic (Metascore)',
+    subtitle: 'Média ponderada rigorosa da crítica (0–100)',
+    accent: 'text-lime-300',
+  },
+  {
+    key: 'letterboxd',
+    title: 'Letterboxd',
+    subtitle: 'Comunidade cinéfila (0.5–5.0 estrelas)',
+    accent: 'text-emerald-300',
+  },
+  {
+    key: 'tmdb_rating',
+    title: 'TMDb',
+    subtitle: 'Nota da comunidade The Movie Database (0–10)',
+    accent: 'text-sky-300',
+  },
+  {
+    key: 'trakt_rating',
+    title: 'Trakt',
+    subtitle: 'Avaliação da comunidade de filmes e séries (0–10)',
+    accent: 'text-rose-300',
+  },
+];
+
+const METADATA_ROWS: {
+  key: 'release_year' | 'votes' | 'runtime_minutes';
+  title: string;
+  subtitle: string;
+  ascLabel: string;
+  descLabel: string;
+}[] = [
+  {
+    key: 'release_year',
+    title: 'Ano de Lançamento',
+    subtitle: 'Define se clássicos antigos ou lançamentos recentes sobem no seu ranking',
+    ascLabel: 'Mais antigo é melhor',
+    descLabel: 'Mais recente é melhor',
+  },
+  {
+    key: 'votes',
+    title: 'Volume de Votos (escala log)',
+    subtitle: 'Prioriza títulos amplamente validados ou joias menos conhecidas',
+    descLabel: 'Mais votos é melhor',
+    ascLabel: 'Menos votos (hidden gems)',
+  },
+  {
+    key: 'runtime_minutes',
+    title: 'Duração (minutos)',
+    subtitle: 'Útil caso prefira filmes mais enxutos ou épicos mais longos',
+    ascLabel: 'Mais curto é melhor',
+    descLabel: 'Mais longo é melhor',
+  },
+];
+
+interface RankingConfigPageProps {
+  onNavigate: (page: PageKey) => void;
+}
+
+export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate }) => {
+  const [presets, setPresets] = useState<RankingPreset[]>([]);
+  const [presetName, setPresetName] = useState('balanced');
+  const [weights, setWeights] = useState<RankingWeights | null>(null);
+  const [minVotes, setMinVotes] = useState(1000);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [result, setResult] = useState<RecalculateResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([api.getRankingPresets(), api.getRankingConfig()])
+      .then(([pList, cfg]) => {
+        setPresets(pList);
+        setPresetName(cfg.preset_name);
+        setWeights(cfg.weights);
+        setMinVotes(cfg.min_votes_filter);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : 'Erro ao carregar configurações'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const setLevel = (key: keyof RankingWeights, level: RelevanceLevel) => {
+    if (!weights) return;
+    setPresetName('custom');
+    setWeights({
+      ...weights,
+      [key]: { ...weights[key], level },
+    });
+  };
+
+  const setDirection = (key: 'release_year' | 'votes' | 'runtime_minutes', direction: Direction) => {
+    if (!weights) return;
+    setPresetName('custom');
+    setWeights({
+      ...weights,
+      [key]: { ...weights[key], direction },
+    });
+  };
+
+  const applyPreset = (preset: RankingPreset) => {
+    setPresetName(preset.key);
+    setWeights(preset.weights);
+    setMinVotes(preset.min_votes_filter);
+    setResult(null);
+  };
+
+  const handleSave = async () => {
+    if (!weights) return;
+    setSaving(true);
+    setError(null);
+    setResult(null);
+    try {
+      const res = await api.updateRankingConfig({
+        preset_name: presetName,
+        weights,
+        min_votes_filter: minVotes,
+      });
+      setResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao recalcular ranking');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading || !weights) {
+    return (
+      <div className="space-y-4">
+        <div className="h-24 rounded-2xl bg-cinema-card animate-pulse" />
+        <div className="h-96 rounded-2xl bg-cinema-card animate-pulse" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 max-w-5xl mx-auto">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Meus Critérios de Ranking</h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Essas configurações são exclusivas da sua conta. Ao salvar, toda a sua lista de
+            sugestões é recalculada instantaneamente.
+          </p>
+        </div>
+
+        <button
+          onClick={handleSave}
+          disabled={saving}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-sm hover:bg-amber-300 disabled:opacity-50 shadow-lg shadow-amber-500/20"
+        >
+          <RefreshCw className={`w-4 h-4 ${saving ? 'animate-spin' : ''}`} />
+          {saving ? 'Recalculando...' : 'Salvar e Recalcular Ranking'}
+        </button>
+      </div>
+
+      {result && (
+        <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-emerald-200 text-sm">
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+            <span>
+              Ranking recalculado com sucesso!{' '}
+              <strong>{result.titles_ranked.toLocaleString('pt-BR')}</strong> título(s) avaliados em{' '}
+              <strong>{result.duration_ms} ms</strong>.
+            </span>
+          </div>
+          <button
+            onClick={() => onNavigate('watchlist')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-400 text-slate-950 text-xs font-bold hover:bg-emerald-300 self-start sm:self-auto"
+          >
+            Ver minha nova lista <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-sm text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {/* Presets */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <Sparkles className="w-4 h-4 text-amber-400" />
+          Perfis Prontos (Presets)
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {presets.map((preset) => {
+            const active = presetName === preset.key;
+            return (
+              <button
+                key={preset.key}
+                type="button"
+                onClick={() => applyPreset(preset)}
+                className={`text-left p-4 rounded-2xl border transition ${
+                  active
+                    ? 'bg-amber-400/15 border-amber-400/50'
+                    : 'bg-cinema-card border-cinema-border hover:border-slate-500'
+                }`}
+              >
+                <div className="font-semibold text-sm text-white">{preset.label}</div>
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">{preset.description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Rating Sources Weights */}
+      <section className="rounded-2xl bg-cinema-card border border-cinema-border overflow-hidden">
+        <div className="px-5 py-4 border-b border-cinema-border bg-cinema-elevated/40">
+          <h2 className="font-semibold text-base text-white">Relevância por Fonte de Avaliação</h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Se um título não possuir nota em alguma fonte (ex.: série sem Letterboxd), a fórmula
+            redistribui o peso automaticamente entre as fontes disponíveis sem penalizar o título.
+          </p>
+        </div>
+        <div className="divide-y divide-cinema-border">
+          {RATING_ROWS.map((row) => {
+            const current = weights[row.key]?.level || 'off';
+            return (
+              <div
+                key={row.key}
+                className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div>
+                  <div className={`font-semibold text-sm ${row.accent}`}>{row.title}</div>
+                  <div className="text-xs text-slate-400">{row.subtitle}</div>
+                </div>
+                <div className="inline-flex rounded-xl bg-cinema-elevated p-1 border border-cinema-border self-start sm:self-auto">
+                  {LEVELS.map((lvl) => (
+                    <button
+                      key={lvl.value}
+                      type="button"
+                      onClick={() => setLevel(row.key, lvl.value)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                        current === lvl.value
+                          ? 'bg-amber-400 text-slate-950 font-bold shadow'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Metadata Attributes with Direction */}
+      <section className="rounded-2xl bg-cinema-card border border-cinema-border overflow-hidden">
+        <div className="px-5 py-4 border-b border-cinema-border bg-cinema-elevated/40">
+          <h2 className="font-semibold text-base text-white">Atributos de Metadados e Direção</h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Configure tanto o peso quanto a direção de preferência (ex.: mais antigo é melhor, mais
+            votos é melhor).
+          </p>
+        </div>
+        <div className="divide-y divide-cinema-border">
+          {METADATA_ROWS.map((row) => {
+            const cfg = weights[row.key];
+            const currentLevel = cfg?.level || 'off';
+            const currentDir: Direction = cfg?.direction || 'desc';
+            return (
+              <div
+                key={row.key}
+                className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+              >
+                <div className="max-w-md">
+                  <div className="font-semibold text-sm text-white">{row.title}</div>
+                  <div className="text-xs text-slate-400">{row.subtitle}</div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {/* Direction toggle */}
+                  <div
+                    className={`inline-flex rounded-xl bg-cinema-elevated p-1 border border-cinema-border ${
+                      currentLevel === 'off' ? 'opacity-40 pointer-events-none' : ''
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDirection(row.key, 'asc')}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                        currentDir === 'asc'
+                          ? 'bg-sky-400/25 text-sky-200 border border-sky-400/40 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {row.ascLabel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDirection(row.key, 'desc')}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                        currentDir === 'desc'
+                          ? 'bg-sky-400/25 text-sky-200 border border-sky-400/40 font-semibold'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {row.descLabel}
+                    </button>
+                  </div>
+
+                  {/* Level selector */}
+                  <div className="inline-flex rounded-xl bg-cinema-elevated p-1 border border-cinema-border">
+                    {LEVELS.map((lvl) => (
+                      <button
+                        key={lvl.value}
+                        type="button"
+                        onClick={() => setLevel(row.key, lvl.value)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                          currentLevel === lvl.value
+                            ? 'bg-amber-400 text-slate-950 font-bold shadow'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {lvl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Cutoff Filter */}
+      <section className="rounded-2xl bg-cinema-card border border-cinema-border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="font-semibold text-sm text-white">Filtro Mínimo de Votos no IMDb</h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Títulos com menos votos que este valor ficam fora do seu ranking personalizado.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {[1000, 5000, 10000, 50000].map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setMinVotes(v)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border ${
+                minVotes === v
+                  ? 'bg-amber-400/20 text-amber-300 border-amber-400/40'
+                  : 'bg-cinema-elevated text-slate-300 border-cinema-border'
+              }`}
+            >
+              {(v / 1000).toFixed(0)}k+
+            </button>
+          ))}
+          <input
+            type="number"
+            min={0}
+            value={minVotes}
+            onChange={(e) => setMinVotes(Math.max(0, Number(e.target.value)))}
+            className="w-24 px-3 py-1.5 rounded-lg bg-cinema-elevated border border-cinema-border text-sm text-white font-mono"
+          />
+        </div>
+      </section>
+    </div>
+  );
+};

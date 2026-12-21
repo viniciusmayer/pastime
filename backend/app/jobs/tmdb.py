@@ -119,7 +119,7 @@ class TmdbExtractor(BaseSourceExtractor):
         log(f"TMDb: selecionados {len(candidates)} títulos para enriquecimento.")
 
         result = ExtractionResult()
-        with httpx.Client(timeout=20.0, headers={"User-Agent": "IMDBSurfer/2.0"}) as client:
+        with httpx.Client(timeout=20.0, headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"}) as client:
             for title in candidates:
                 try:
                     resp = client.get(

@@ -1,6 +1,8 @@
-# IMDBSurfer v2
+# pastime
 
 Plataforma web **multi-fonte** e **multi-usuário** para descoberta e ranqueamento personalizado de filmes e séries, com extração agendada via jobs em Python.
+
+- **URL de produção**: https://pastime.eleonorvinicius.com
 
 > O código original da v1 (Django + Scrapy) foi preservado em [`legacy/`](./legacy).
 
@@ -41,8 +43,9 @@ Edite o `.env` conforme necessário:
   1. Acesse [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials).
   2. Crie um **OAuth 2.0 Client ID** (tipo *Web application*).
   3. Adicione em *Authorized redirect URIs*:
-     - `http://localhost:5173/api/auth/google/callback` (o Nginx/Vite faz proxy de `/api/` para o backend, mantendo tudo na mesma origem).
-  4. Preencha `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` no `.env` e mude `DEV_AUTH_BYPASS=false` em produção.
+     - Local: `http://localhost:5173/api/auth/google/callback`
+     - Produção: `https://pastime.eleonorvinicius.com/api/auth/google/callback` (o Nginx/Vite faz proxy de `/api/` para o backend, mantendo tudo na mesma origem).
+  4. Preencha `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` no `.env` e, em produção, configure `APP_BASE_URL=https://pastime.eleonorvinicius.com`, `FRONTEND_URL=https://pastime.eleonorvinicius.com`, `COOKIE_SECURE=true` e `DEV_AUTH_BYPASS=false`.
 - **Chaves gratuitas das fontes extras** (o extrator **IMDb** já funciona sem nenhuma API key!):
   - `TMDB_API_KEY`: https://www.themoviedb.org/settings/api
   - `MDBLIST_API_KEY`: https://mdblist.com/preferences/ *(1.000 req/dia grátis — traz RT Críticos, RT Audiência, Metacritic, Letterboxd e Trakt)*
@@ -67,6 +70,12 @@ Serviços disponíveis:
 2. Abra a aba **Fontes & Cronjobs**.
 3. Clique em **Executar agora** na fonte **IMDb (Datasets Oficiais)** para popular a base inicial de filmes e séries.
 4. Em seguida, execute **TMDb** e **MDBList** (após informar as chaves no `.env`) para enriquecer pôsteres, streaming e notas de Rotten Tomatoes, Metacritic, Letterboxd e Trakt.
+
+---
+
+## Deploy em Produção (Google Cloud Run + Cloud Scheduler + Neon)
+
+Para publicar gratuitamente em `https://pastime.eleonorvinicius.com` usando **Cloud Run (imagem unificada `Dockerfile.cloudrun`) + Cloud Scheduler + Neon PostgreSQL Serverless**, siga o guia passo a passo em [`deploy/DEPLOY_GCP_NEON.md`](./deploy/DEPLOY_GCP_NEON.md).
 
 ---
 

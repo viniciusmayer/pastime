@@ -106,7 +106,7 @@ class OmdbExtractor(BaseSourceExtractor):
         log(f"OMDb: selecionados {len(candidates)} títulos.")
 
         result = ExtractionResult()
-        with httpx.Client(timeout=20.0, headers={"User-Agent": "IMDBSurfer/2.0"}) as client:
+        with httpx.Client(timeout=20.0, headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"}) as client:
             for title in candidates:
                 try:
                     resp = client.get(OMDB_API_URL, params={"apikey": api_key, "i": title.imdb_id})

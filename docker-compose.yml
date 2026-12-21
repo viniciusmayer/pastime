@@ -1,18 +1,18 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: imdbsurfer-postgres
+    container_name: pastime-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-imdbsurfer}
-      POSTGRES_USER: ${POSTGRES_USER:-imdbsurfer}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-imdbsurfer_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-pastime}
+      POSTGRES_USER: ${POSTGRES_USER:-pastime}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pastime_dev_password}
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-imdbsurfer} -d ${POSTGRES_DB:-imdbsurfer}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pastime} -d ${POSTGRES_DB:-pastime}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -21,12 +21,12 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: imdbsurfer-backend
+    container_name: pastime-backend
     restart: unless-stopped
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-imdbsurfer}:${POSTGRES_PASSWORD:-imdbsurfer_dev_password}@postgres:5432/${POSTGRES_DB:-imdbsurfer}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pastime}:${POSTGRES_PASSWORD:-pastime_dev_password}@postgres:5432/${POSTGRES_DB:-pastime}
     ports:
       - "8000:8000"
     depends_on:
@@ -44,12 +44,12 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: imdbsurfer-worker
+    container_name: pastime-worker
     restart: unless-stopped
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-imdbsurfer}:${POSTGRES_PASSWORD:-imdbsurfer_dev_password}@postgres:5432/${POSTGRES_DB:-imdbsurfer}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-pastime}:${POSTGRES_PASSWORD:-pastime_dev_password}@postgres:5432/${POSTGRES_DB:-pastime}
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,7 +61,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: imdbsurfer-frontend
+    container_name: pastime-frontend
     restart: unless-stopped
     ports:
       - "5173:80"

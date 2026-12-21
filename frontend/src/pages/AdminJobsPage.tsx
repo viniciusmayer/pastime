@@ -141,10 +141,22 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
     setBanner(null);
     try {
       const run = await api.triggerSourceRun(code);
-      setBanner({
-        type: 'ok',
-        text: `Execução manual #${run.id} enfileirada! O worker Python iniciará em instantes.`,
-      });
+      if (run.status === 'queued' || run.status === 'running') {
+        setBanner({
+          type: 'ok',
+          text: `Execução manual #${run.id} enfileirada! O worker Python iniciará em instantes.`,
+        });
+      } else if (run.status === 'failed') {
+        setBanner({
+          type: 'err',
+          text: `Execução manual #${run.id} falhou: ${run.error_message || 'verifique os logs abaixo.'}`,
+        });
+      } else {
+        setBanner({
+          type: 'ok',
+          text: `Execução manual #${run.id} concluída (${run.status}): ${run.items_processed} processados, +${run.items_created} criados, ~${run.items_updated} atualizados.`,
+        });
+      }
       loadAll();
     } catch (err) {
       setBanner({
@@ -293,7 +305,7 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold text-xs hover:bg-emerald-500/30 disabled:opacity-40"
                   >
                     <Play className="w-3.5 h-3.5" />
-                    Executar agora
+                    {triggeringCode === src.code ? 'Executando...' : 'Executar agora'}
                   </button>
                 </div>
               </div>

@@ -78,7 +78,7 @@ class TraktExtractor(BaseSourceExtractor):
             "Content-Type": "application/json",
             "trakt-api-version": "2",
             "trakt-api-key": client_id,
-            "User-Agent": "IMDBSurfer/2.0",
+            "User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)",
         }
         result = ExtractionResult()
         with httpx.Client(timeout=20.0, headers=headers) as client:

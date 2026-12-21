@@ -15,6 +15,7 @@ frontend/dist/
 # Environment & Secrets
 .env
 .env.local
+client_secret_*.json
 *.db
 *.sqlite3
 

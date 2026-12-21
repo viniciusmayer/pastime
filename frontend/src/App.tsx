@@ -51,7 +51,7 @@ export const App: React.FC = () => {
   if (!auth) {
     return (
       <div className="min-h-screen bg-cinema-bg flex items-center justify-center text-slate-400 text-sm">
-        Carregando IMDBSurfer...
+        Carregando pastime...
       </div>
     );
   }

@@ -5,13 +5,13 @@ from fastapi import Response
 
 from app.config import get_settings
 
-SESSION_COOKIE_NAME = "imdbsurfer_session"
+SESSION_COOKIE_NAME = "pastime_session"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 14  # 14 days
 
 
 def _get_serializer() -> URLSafeTimedSerializer:
     settings = get_settings()
-    return URLSafeTimedSerializer(settings.secret_key, salt="imdbsurfer-session-v1")
+    return URLSafeTimedSerializer(settings.secret_key, salt="pastime-session-v1")
 
 
 def create_session_token(user_id: str) -> str:

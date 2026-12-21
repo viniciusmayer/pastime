@@ -206,7 +206,7 @@ class ImdbDatasetExtractor(BaseSourceExtractor):
             ratings_gz = tmp_path / "title.ratings.tsv.gz"
             basics_gz = tmp_path / "title.basics.tsv.gz"
 
-            with httpx.Client(headers={"User-Agent": "IMDBSurfer/2.0"}) as client:
+            with httpx.Client(headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"}) as client:
                 self._download_to_file(client, IMDB_RATINGS_URL, ratings_gz, log)
                 self._download_to_file(client, IMDB_BASICS_URL, basics_gz, log)
 

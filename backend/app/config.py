@@ -9,11 +9,16 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    database_url: str = "postgresql+psycopg://imdbsurfer:imdbsurfer_dev_password@localhost:5432/imdbsurfer"
+    database_url: str = "postgresql+psycopg://pastime:pastime_dev_password@localhost:5432/pastime"
     secret_key: str = "change-me-in-production-use-a-long-random-secret-key"
     app_base_url: str = "http://localhost:5173"
     frontend_url: str = "http://localhost:5173"
     cookie_secure: bool = False
+
+    # Execução de jobs: "worker" (docker-compose com APScheduler) | "inline" (Cloud Run / serverless)
+    job_execution_mode: str = "worker"
+    cron_secret: str = ""
+    static_dir: str = ""
 
     admin_emails: str = "viniciusmayer@gmail.com"
     dev_auth_bypass: bool = True
@@ -33,6 +38,15 @@ class Settings(BaseSettings):
             for email in self.admin_emails.split(",")
             if email.strip()
         }
+
+    @property
+    def normalized_database_url(self) -> str:
+        url = self.database_url.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://") :]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://") :]
+        return url
 
     @property
     def google_oauth_enabled(self) -> bool:

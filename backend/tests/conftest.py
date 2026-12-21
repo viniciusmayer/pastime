@@ -6,13 +6,17 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.config import get_settings
 from app.database import Base, get_db
 from app.main import create_app
 from app.seed import seed_initial_data
 
 
 @pytest.fixture()
-def db_session() -> Session:
+def db_session(monkeypatch: pytest.MonkeyPatch) -> Session:
+    monkeypatch.setenv("DEV_AUTH_BYPASS", "true")
+    monkeypatch.setenv("JOB_EXECUTION_MODE", "worker")
+    get_settings.cache_clear()
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -27,6 +31,7 @@ def db_session() -> Session:
     finally:
         db.close()
         Base.metadata.drop_all(bind=engine)
+        get_settings.cache_clear()
 
 
 @pytest.fixture()

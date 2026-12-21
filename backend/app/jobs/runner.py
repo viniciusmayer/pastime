@@ -11,7 +11,7 @@ from app.jobs.registry import get_extractor
 from app.models import DataSource, JobRun, utcnow
 from app.seed import compute_next_run
 
-logger = logging.getLogger("imdbsurfer.jobs")
+logger = logging.getLogger("pastime.jobs")
 
 
 def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None:

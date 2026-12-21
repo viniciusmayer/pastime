@@ -38,7 +38,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 flex items-center justify-center text-slate-950 shadow-xl shadow-amber-500/20">
             <Clapperboard className="w-8 h-8" />
           </div>
-          <h1 className="text-3xl font-bold tracking-tight text-white">IMDBSurfer v2</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-white">pastime</h1>
           <p className="text-sm text-slate-400">
             Agregue notas do IMDb, Rotten Tomatoes, Metacritic, Letterboxd, TMDb e Trakt e monte o
             seu ranking personalizado do que assistir.
@@ -136,7 +136,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDevLogin('convidado@imdbsurfer.local')}
+                  onClick={() => handleDevLogin('convidado@pastime.local')}
                   className="text-xs px-2.5 py-1 rounded-lg bg-cinema-elevated text-slate-300 border border-cinema-border hover:border-slate-500"
                 >
                   Testar como Usuário Comum

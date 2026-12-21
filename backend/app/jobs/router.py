@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import hmac
+from datetime import timezone
+
 from croniter import croniter
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.auth.deps import require_admin
+from app.config import get_settings
 from app.database import get_db
 from app.jobs.registry import get_extractor
-from app.jobs.runner import enqueue_source_run
-from app.models import DataSource, JobRun, User
+from app.jobs.runner import enqueue_source_run, execute_job_run
+from app.models import DataSource, JobRun, User, utcnow
 from app.schemas import DataSourceOut, DataSourceUpdateIn, JobRunOut
 from app.seed import compute_next_run
 
 router = APIRouter(prefix="/api/admin", tags=["admin-jobs"])
+cron_router = APIRouter(prefix="/api/internal/cron", tags=["internal-cron"])
 
 
 def _serialize_run(run: JobRun, source: DataSource | None = None) -> JobRunOut:
@@ -133,6 +138,11 @@ def trigger_source_run(
         )
 
     run = enqueue_source_run(db, source, trigger_type="manual", triggered_by_user_id=admin.id)
+    if get_settings().job_execution_mode.strip().lower() == "inline":
+        executed = execute_job_run(run.id, db=db)
+        if executed is not None:
+            run = executed
+            db.refresh(run)
     return _serialize_run(run, source)
 
 
@@ -153,3 +163,126 @@ def list_job_runs(
     runs = list(db.scalars(stmt).all())
     source_map = {s.id: s for s in db.scalars(select(DataSource)).all()}
     return [_serialize_run(r, source_map.get(r.source_id)) for r in runs]
+
+
+def _verify_cron_secret(
+    x_cron_secret: str | None = Header(default=None, alias="X-Cron-Secret"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> None:
+    expected = get_settings().cron_secret.strip()
+    if not expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CRON_SECRET não configurado no servidor.",
+        )
+
+    provided = (x_cron_secret or "").strip()
+    if not provided and authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Credencial de cron inválida.",
+        )
+
+
+def _is_source_due(source: DataSource, now) -> bool:
+    if not source.enabled:
+        return False
+    if source.next_run_at is None:
+        return True
+    next_run = source.next_run_at
+    if next_run.tzinfo is None:
+        next_run = next_run.replace(tzinfo=timezone.utc)
+    return next_run <= now
+
+
+@cron_router.post("/tick")
+def run_due_cron_sources(
+    force: bool = Query(default=False),
+    _auth: None = Depends(_verify_cron_secret),
+    db: Session = Depends(get_db),
+):
+    """
+    Endpoint acionado pelo Google Cloud Scheduler.
+    Executa sincronamente as fontes ativas cujo `next_run_at` já venceu (ou todas se `force=true`),
+    mantendo a CPU alocada no Cloud Run e permitindo que o Neon volte a scale-to-zero após terminar.
+    """
+    now = utcnow()
+    sources = list(db.scalars(select(DataSource).order_by(DataSource.id.asc())).all())
+    executed: list[dict] = []
+    skipped: list[dict] = []
+
+    for source in sources:
+        if not source.enabled:
+            continue
+        if not force and not _is_source_due(source, now):
+            skipped.append({"code": source.code, "reason": "not_due"})
+            continue
+
+        try:
+            if not get_extractor(source.code).is_api_key_configured():
+                skipped.append({"code": source.code, "reason": "missing_api_key"})
+                continue
+        except ValueError:
+            skipped.append({"code": source.code, "reason": "unknown_extractor"})
+            continue
+
+        active_run = db.scalar(
+            select(JobRun).where(
+                JobRun.source_id == source.id,
+                JobRun.status.in_(["queued", "running"]),
+            )
+        )
+        if active_run is not None:
+            skipped.append({"code": source.code, "reason": "already_active"})
+            continue
+
+        run = enqueue_source_run(db, source, trigger_type="cron")
+        finished = execute_job_run(run.id, db=db) or run
+        executed.append(
+            {
+                "code": source.code,
+                "run_id": finished.id,
+                "status": finished.status,
+                "items_processed": finished.items_processed,
+                "items_created": finished.items_created,
+                "items_updated": finished.items_updated,
+            }
+        )
+
+    return {
+        "checked_at": now.isoformat(),
+        "executed": executed,
+        "skipped": skipped,
+    }
+
+
+@cron_router.post("/run/{code}", response_model=JobRunOut)
+def run_specific_cron_source(
+    code: str,
+    _auth: None = Depends(_verify_cron_secret),
+    db: Session = Depends(get_db),
+):
+    """Permite ao Google Cloud Scheduler disparar uma fonte específica (ex.: imdb, tmdb, mdblist)."""
+    source = db.scalar(select(DataSource).where(DataSource.code == code))
+    if source is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fonte de dados não encontrada.")
+
+    active_run = db.scalar(
+        select(JobRun).where(
+            JobRun.source_id == source.id,
+            JobRun.status.in_(["queued", "running"]),
+        )
+    )
+    if active_run is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Já existe uma execução ativa para esta fonte.",
+        )
+
+    run = enqueue_source_run(db, source, trigger_type="cron")
+    finished = execute_job_run(run.id, db=db) or run
+    db.refresh(finished)
+    return _serialize_run(finished, source)

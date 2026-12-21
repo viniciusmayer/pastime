@@ -11,7 +11,7 @@ from app.jobs.runner import enqueue_source_run, execute_job_run
 from app.models import DataSource, JobRun
 from app.seed import compute_next_run, seed_initial_data
 
-logger = logging.getLogger("imdbsurfer.scheduler")
+logger = logging.getLogger("pastime.scheduler")
 
 
 class DynamicJobScheduler:
@@ -109,5 +109,5 @@ class DynamicJobScheduler:
             max_instances=1,
         )
 
-        logger.info("IMDBSurfer Worker iniciado e escutando agendamentos + fila de execuções.")
+        logger.info("pastime Worker iniciado e escutando agendamentos + fila de execuções.")
         self.scheduler.start()

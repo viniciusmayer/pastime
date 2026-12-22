@@ -174,6 +174,7 @@ class UserRankingConfig(Base):
     preset_name: Mapped[str] = mapped_column(String(64), nullable=False, default="balanced")
     weights_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     min_votes_filter: Mapped[int] = mapped_column(Integer, nullable=False, default=1000)
+    streaming_providers_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     user: Mapped[User] = relationship(back_populates="ranking_config")

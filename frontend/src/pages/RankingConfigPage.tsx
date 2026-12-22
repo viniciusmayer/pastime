@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, RefreshCw, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Check, CheckCircle2, RefreshCw, Save, Search, Sparkles, Tv } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   Direction,
@@ -7,6 +7,7 @@ import type {
   RankingWeights,
   RecalculateResult,
   RelevanceLevel,
+  StreamingProviderStat,
 } from '../types';
 import type { PageKey } from '../components/Layout';
 
@@ -106,22 +107,69 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
   const [presetName, setPresetName] = useState('balanced');
   const [weights, setWeights] = useState<RankingWeights | null>(null);
   const [minVotes, setMinVotes] = useState(1000);
+  const [myProviders, setMyProviders] = useState<string[]>([]);
+  const [availableProviders, setAvailableProviders] = useState<StreamingProviderStat[]>([]);
+  const [providerQuery, setProviderQuery] = useState('');
+  const [savingProviders, setSavingProviders] = useState(false);
+  const [providersSavedMsg, setProvidersSavedMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<RecalculateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([api.getRankingPresets(), api.getRankingConfig()])
-      .then(([pList, cfg]) => {
+    Promise.all([api.getRankingPresets(), api.getRankingConfig(), api.getCatalogStats()])
+      .then(([pList, cfg, catalogStats]) => {
         setPresets(pList);
         setPresetName(cfg.preset_name);
         setWeights(cfg.weights);
         setMinVotes(cfg.min_votes_filter);
+        setMyProviders(cfg.streaming_providers || []);
+        setAvailableProviders(catalogStats.streaming_providers || []);
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Erro ao carregar configurações'))
       .finally(() => setLoading(false));
   }, []);
+
+  const mergedProviders = useMemo(() => {
+    const map = new Map<string, StreamingProviderStat>();
+    availableProviders.forEach((p) => map.set(p.name, p));
+    myProviders.forEach((name) => {
+      if (!map.has(name)) {
+        map.set(name, { name, logo_url: null, count: 0 });
+      }
+    });
+    const list = Array.from(map.values());
+    const q = providerQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((p) => p.name.toLowerCase().includes(q));
+  }, [availableProviders, myProviders, providerQuery]);
+
+  const toggleMyProvider = (name: string) => {
+    setProvidersSavedMsg(null);
+    setMyProviders((prev) =>
+      prev.includes(name) ? prev.filter((p) => p !== name) : [...prev, name]
+    );
+  };
+
+  const handleSaveProvidersOnly = async () => {
+    setSavingProviders(true);
+    setError(null);
+    setProvidersSavedMsg(null);
+    try {
+      const updated = await api.updateStreamingProviders(myProviders);
+      setMyProviders(updated.streaming_providers || []);
+      setProvidersSavedMsg(
+        updated.streaming_providers.length > 0
+          ? `${updated.streaming_providers.length} plataforma(s) salva(s) com sucesso.`
+          : 'Lista de plataformas limpa com sucesso.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar plataformas');
+    } finally {
+      setSavingProviders(false);
+    }
+  };
 
   const setLevel = (key: keyof RankingWeights, level: RelevanceLevel) => {
     if (!weights) return;
@@ -158,8 +206,10 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
         preset_name: presetName,
         weights,
         min_votes_filter: minVotes,
+        streaming_providers: myProviders,
       });
       setResult(res);
+      setMyProviders(res.config.streaming_providers || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao recalcular ranking');
     } finally {
@@ -402,6 +452,137 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
             onChange={(e) => setMinVotes(Math.max(0, Number(e.target.value)))}
             className="w-24 px-3 py-1.5 rounded-lg bg-cinema-elevated border border-cinema-border text-sm text-white font-mono"
           />
+        </div>
+      </section>
+
+      {/* My Streaming Platforms */}
+      <section className="rounded-2xl bg-cinema-card border border-cinema-border overflow-hidden">
+        <div className="px-5 py-4 border-b border-cinema-border bg-cinema-elevated/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-base text-white flex items-center gap-2">
+              <Tv className="w-4 h-4 text-indigo-300" />
+              Minhas Plataformas de Streaming (Onde eu tenho acesso)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Selecione os serviços que você assina para usar o atalho{' '}
+              <strong className="text-slate-200">"Nas que eu tenho acesso"</strong> no filtro da tela{' '}
+              <em>O que Assistir</em>.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSaveProvidersOnly}
+            disabled={savingProviders}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 hover:bg-indigo-500/30 font-semibold text-xs disabled:opacity-50 self-start sm:self-auto shrink-0"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingProviders ? 'Salvando...' : 'Salvar Plataformas'}
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {providersSavedMsg && (
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-emerald-200">
+              <span className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                {providersSavedMsg}
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('watchlist')}
+                className="text-emerald-300 hover:underline font-semibold shrink-0"
+              >
+                Voltar para a lista
+              </button>
+            </div>
+          )}
+
+          {availableProviders.length === 0 && myProviders.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              Nenhuma plataforma de streaming disponível no catálogo ainda. Execute o job do{' '}
+              <strong>TMDb</strong> no painel admin para importar onde cada título está disponível no Brasil.
+            </p>
+          ) : (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative max-w-xs w-full">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={providerQuery}
+                    onChange={(e) => setProviderQuery(e.target.value)}
+                    placeholder="Buscar plataforma (ex.: Netflix, Max)..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div className="flex items-center gap-3 text-xs text-slate-400">
+                  <span>
+                    <strong className="text-indigo-200">{myProviders.length}</strong> selecionada(s)
+                  </span>
+                  {myProviders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMyProviders([]);
+                        setProvidersSavedMsg(null);
+                      }}
+                      className="text-amber-300 hover:underline"
+                    >
+                      Limpar todas
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-80 overflow-y-auto pr-1">
+                {mergedProviders.map((sp) => {
+                  const active = myProviders.includes(sp.name);
+                  return (
+                    <button
+                      key={sp.name}
+                      type="button"
+                      onClick={() => toggleMyProvider(sp.name)}
+                      className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition ${
+                        active
+                          ? 'bg-indigo-500/20 border-indigo-400/60 text-white'
+                          : 'bg-cinema-elevated border-cinema-border text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {sp.logo_url ? (
+                          <img
+                            src={sp.logo_url}
+                            alt={sp.name}
+                            className="w-5 h-5 rounded object-cover shrink-0"
+                          />
+                        ) : (
+                          <Tv className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <span className="text-xs font-medium truncate">{sp.name}</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {sp.count > 0 && (
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {sp.count}
+                          </span>
+                        )}
+                        <span
+                          className={`w-4 h-4 rounded flex items-center justify-center border ${
+                            active
+                              ? 'bg-indigo-400 border-indigo-400 text-slate-950'
+                              : 'border-slate-500'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       </section>
     </div>

@@ -50,10 +50,18 @@ export const api = {
 
   // Catalog
   getCatalogStats: () => request<CatalogStats>('/api/catalog/stats'),
-  getTitles: (params: Record<string, string | number | undefined>) => {
+  getTitles: (
+    params: Record<string, string | number | boolean | string[] | undefined>
+  ) => {
     const search = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== '' && v !== null) {
+      if (Array.isArray(v)) {
+        v.forEach((item) => {
+          if (item !== undefined && item !== '') {
+            search.append(k, String(item));
+          }
+        });
+      } else if (v !== undefined && v !== '' && v !== null) {
         search.set(k, String(v));
       }
     });
@@ -81,10 +89,16 @@ export const api = {
     preset_name: string;
     weights: RankingWeights;
     min_votes_filter: number;
+    streaming_providers?: string[];
   }) =>
     request<RecalculateResult>('/api/ranking/config', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  updateStreamingProviders: (streaming_providers: string[]) =>
+    request<RankingConfig>('/api/ranking/streaming-providers', {
+      method: 'PUT',
+      body: JSON.stringify({ streaming_providers }),
     }),
 
   // Admin: Sources, Jobs & Users

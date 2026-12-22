@@ -68,6 +68,7 @@ class RankingConfigOut(BaseModel):
     preset_name: str
     weights: RankingWeights
     min_votes_filter: int
+    streaming_providers: list[str] = Field(default_factory=list)
     updated_at: datetime | None = None
 
 
@@ -75,6 +76,11 @@ class RankingConfigUpdateIn(BaseModel):
     preset_name: str = "custom"
     weights: RankingWeights
     min_votes_filter: int = Field(default=1000, ge=0, le=5_000_000)
+    streaming_providers: list[str] | None = None
+
+
+class UserStreamingProvidersUpdateIn(BaseModel):
+    streaming_providers: list[str] = Field(default_factory=list)
 
 
 class RecalculateResultOut(BaseModel):
@@ -147,6 +153,12 @@ class TitleListResponse(BaseModel):
     total_pages: int
 
 
+class StreamingProviderStatOut(BaseModel):
+    name: str
+    logo_url: str | None = None
+    count: int = 0
+
+
 class CatalogStatsOut(BaseModel):
     total_titles: int
     watched_count: int
@@ -154,6 +166,8 @@ class CatalogStatsOut(BaseModel):
     ignored_count: int
     genres: list[str]
     title_types: list[str]
+    streaming_providers: list[StreamingProviderStatOut] = Field(default_factory=list)
+    user_streaming_providers: list[str] = Field(default_factory=list)
 
 
 # ==========================================

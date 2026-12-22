@@ -111,6 +111,7 @@ def ensure_default_ranking_config(db: Session, user: User) -> UserRankingConfig:
             preset_name="balanced",
             weights_json=RankingWeights().model_dump(),
             min_votes_filter=1000,
+            streaming_providers_json=[],
         )
         db.add(config)
         db.flush()

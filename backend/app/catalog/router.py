@@ -4,7 +4,7 @@ import math
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, asc, desc, func, or_, select
+from sqlalchemy import and_, bindparam, exists, false, func, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth.deps import require_user
@@ -13,14 +13,74 @@ from app.models import Genre, Title, TitleGenre, User, UserTitleRanking, UserTit
 from app.ranking.engine import recalculate_user_ranking
 from app.schemas import (
     CatalogStatsOut,
+    StreamingProviderStatOut,
     TitleListItemOut,
     TitleListResponse,
     TitleRatingOut,
     UserTitleStateOut,
     UserTitleStateUpdateIn,
 )
+from app.seed import ensure_default_ranking_config
 
 router = APIRouter(prefix="/api", tags=["catalog"])
+
+
+def _flatten_multi_param(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if not raw:
+            continue
+        for part in raw.split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                out.append(cleaned)
+    return out
+
+
+def _get_streaming_provider_stats(db: Session) -> list[StreamingProviderStatOut]:
+    bind = db.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect == "postgresql":
+        rows = db.execute(
+            text(
+                "SELECT elem->>'name' AS name, MAX(elem->>'logo_url') AS logo_url, COUNT(DISTINCT t.id) AS cnt "
+                "FROM titles t, LATERAL jsonb_array_elements(t.streaming_providers::jsonb) AS elem "
+                "WHERE jsonb_array_length(t.streaming_providers::jsonb) > 0 "
+                "AND elem->>'name' IS NOT NULL AND elem->>'name' <> '' "
+                "GROUP BY elem->>'name' "
+                "ORDER BY cnt DESC, name ASC"
+            )
+        ).all()
+        return [
+            StreamingProviderStatOut(name=row[0], logo_url=row[1], count=int(row[2]))
+            for row in rows
+        ]
+
+    # SQLite / generic fallback
+    counts: dict[str, int] = {}
+    logos: dict[str, str | None] = {}
+    for providers in db.scalars(select(Title.streaming_providers)).all():
+        if not providers:
+            continue
+        seen_in_title: set[str] = set()
+        for sp in providers:
+            if not isinstance(sp, dict):
+                continue
+            name = (sp.get("name") or "").strip()
+            if not name or name in seen_in_title:
+                continue
+            seen_in_title.add(name)
+            counts[name] = counts.get(name, 0) + 1
+            if not logos.get(name) and sp.get("logo_url"):
+                logos[name] = sp["logo_url"]
+    return [
+        StreamingProviderStatOut(name=name, logo_url=logos.get(name), count=cnt)
+        for name, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    ]
 
 
 def _serialize_title(
@@ -110,6 +170,9 @@ def get_catalog_stats(
     title_types = list(
         db.scalars(select(Title.title_type).distinct().order_by(Title.title_type.asc())).all()
     )
+    streaming_providers = _get_streaming_provider_stats(db)
+    cfg = ensure_default_ranking_config(db, user)
+    db.commit()
 
     return CatalogStatsOut(
         total_titles=total_titles,
@@ -118,6 +181,8 @@ def get_catalog_stats(
         ignored_count=ignored_count,
         genres=genres,
         title_types=title_types,
+        streaming_providers=streaming_providers,
+        user_streaming_providers=list(cfg.streaming_providers_json or []),
     )
 
 
@@ -126,12 +191,16 @@ def list_ranked_titles(
     status_filter: Literal["unwatched", "watched", "watchlist", "ignored", "all"] = Query(
         default="unwatched", alias="status"
     ),
-    title_type: str | None = Query(default=None),
-    genre: str | None = Query(default=None),
+    title_type: list[str] | None = Query(default=None),
+    genre: list[str] | None = Query(default=None),
+    genre_mode: Literal["or", "and"] = Query(default="or"),
+    streaming_provider: list[str] | None = Query(default=None),
+    my_streamings: bool = Query(default=False),
     search: str | None = Query(default=None),
     year_from: int | None = Query(default=None),
     year_to: int | None = Query(default=None),
     min_score: float | None = Query(default=None, ge=0.0, le=10.0),
+    max_score: float | None = Query(default=None, ge=0.0, le=10.0),
     sort: Literal["score_desc", "score_delta_desc", "year_desc", "year_asc", "votes_desc"] = Query(
         default="score_desc"
     ),
@@ -177,14 +246,64 @@ def list_ranked_titles(
     elif status_filter == "ignored":
         conditions.append(UserTitleState.ignored.is_(True))
 
-    if title_type:
-        conditions.append(Title.title_type == title_type)
+    selected_types = _flatten_multi_param(title_type)
+    if selected_types:
+        conditions.append(Title.title_type.in_(selected_types))
 
-    if genre:
-        base_stmt = base_stmt.join(TitleGenre, TitleGenre.title_id == Title.id).join(
-            Genre, Genre.id == TitleGenre.genre_id
-        )
-        conditions.append(Genre.name == genre)
+    selected_genres = _flatten_multi_param(genre)
+    if selected_genres:
+        if genre_mode == "and":
+            for g_name in selected_genres:
+                conditions.append(
+                    exists(
+                        select(1)
+                        .select_from(TitleGenre)
+                        .join(Genre, Genre.id == TitleGenre.genre_id)
+                        .where(TitleGenre.title_id == Title.id, Genre.name == g_name)
+                    )
+                )
+        else:
+            conditions.append(
+                exists(
+                    select(1)
+                    .select_from(TitleGenre)
+                    .join(Genre, Genre.id == TitleGenre.genre_id)
+                    .where(TitleGenre.title_id == Title.id, Genre.name.in_(selected_genres))
+                )
+            )
+
+    selected_providers = _flatten_multi_param(streaming_provider)
+    effective_providers = list(selected_providers)
+    if my_streamings:
+        cfg = ensure_default_ranking_config(db, user)
+        for p in cfg.streaming_providers_json or []:
+            if p and p not in effective_providers:
+                effective_providers.append(p)
+
+    if my_streamings or selected_providers:
+        if not effective_providers:
+            conditions.append(false())
+        else:
+            bind = db.get_bind()
+            dialect = bind.dialect.name if bind is not None else ""
+            if dialect == "postgresql":
+                conditions.append(
+                    text(
+                        "EXISTS ("
+                        "SELECT 1 FROM jsonb_array_elements(titles.streaming_providers::jsonb) AS sp "
+                        "WHERE sp->>'name' IN :streaming_names"
+                        ")"
+                    ).bindparams(bindparam("streaming_names", value=effective_providers, expanding=True))
+                )
+            else:
+                conditions.append(
+                    text(
+                        "EXISTS ("
+                        "SELECT 1 FROM json_each(titles.streaming_providers) AS sp "
+                        "WHERE json_extract(sp.value, '$.name') IN :streaming_names"
+                        ")"
+                    ).bindparams(bindparam("streaming_names", value=effective_providers, expanding=True))
+                )
 
     if search and search.strip():
         pattern = f"%{search.strip()}%"
@@ -203,6 +322,8 @@ def list_ranked_titles(
         conditions.append(Title.release_year <= year_to)
     if min_score is not None:
         conditions.append(UserTitleRanking.score >= min_score)
+    if max_score is not None:
+        conditions.append(UserTitleRanking.score <= max_score)
 
     if conditions:
         base_stmt = base_stmt.where(and_(*conditions))

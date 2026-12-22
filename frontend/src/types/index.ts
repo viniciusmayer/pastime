@@ -40,6 +40,7 @@ export interface RankingConfig {
   preset_name: string;
   weights: RankingWeights;
   min_votes_filter: number;
+  streaming_providers: string[];
   updated_at?: string | null;
 }
 
@@ -122,6 +123,12 @@ export interface TitleListResponse {
   total_pages: number;
 }
 
+export interface StreamingProviderStat {
+  name: string;
+  logo_url?: string | null;
+  count: number;
+}
+
 export interface CatalogStats {
   total_titles: number;
   watched_count: number;
@@ -129,6 +136,8 @@ export interface CatalogStats {
   ignored_count: number;
   genres: string[];
   title_types: string[];
+  streaming_providers: StreamingProviderStat[];
+  user_streaming_providers: string[];
 }
 
 export interface JobRun {

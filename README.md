@@ -27,6 +27,81 @@ Plataforma web **multi-fonte** e **multi-usuário** para descoberta e ranqueamen
 
 ---
 
+## Arquitetura e Componentes do Sistema
+
+```mermaid
+flowchart TB
+    subgraph Entry["Entrada, Agendamento e Operação (Browser + GCP)"]
+        browser["Navegador (Usuários & Admin) — pastime.eleonorvinicius.com"]
+        scheduler["Google Cloud Scheduler — pastime-daily-sync (06:00 UTC)"]
+        gcp_ops["Cloud Build + Artifact Registry + GCP Secret Manager"]
+    end
+
+    subgraph CloudRun["Google Cloud Run — Container Unificado pastime (us-east1, min=0, timeout=900s)"]
+        spa["Frontend React SPA (Vite + TypeScript + Tailwind em /app/static)"]
+
+        subgraph Backend["Backend FastAPI (Uvicorn · Python 3.12 · JOB_EXECUTION_MODE=inline)"]
+            auth["Auth & RBAC (/api/auth/* · OAuth 2.0 + Cookies)"]
+            catalog["Catálogo & Estados (/api/titles · Watchlist)"]
+            ranking["Motor de Ranking (/api/ranking/* · Bulk Upsert)"]
+            jobs["Orquestrador de Jobs & Cron (/api/admin/sources · /api/internal/cron/*)"]
+            orm["Camada de Dados (SQLAlchemy 2.0 + Alembic + Seed)"]
+            extractors["Extratores Plugáveis (IMDb · TMDb · MDBList · OMDb · Trakt)"]
+        end
+    end
+
+    subgraph Neon["Neon PostgreSQL 16 (Serverless · scale-to-zero)"]
+        db_catalog[("Catálogo & Notas (titles, title_ratings, genres, people)")]
+        db_users[("Usuários, Ranking & Jobs (users, user_title_ranking, user_title_state, data_sources, job_runs)")]
+    end
+
+    subgraph External["Serviços e Fontes Externas"]
+        google_oauth["Google Identity (OpenID Connect / OAuth 2.0)"]
+        imdb_ds["IMDb Datasets (datasets.imdbws.com · TSV.GZ)"]
+        ext_apis["APIs de Enriquecimento (TMDb · MDBList · OMDb · Trakt)"]
+    end
+
+    browser -->|"HTTPS / Cookie"| spa
+    scheduler -->|"POST /api/internal/cron/tick (X-Cron-Secret)"| jobs
+    gcp_ops -.->|"Build, Deploy & Env Secrets"| CloudRun
+
+    spa --> auth
+    spa --> catalog
+    spa --> ranking
+    spa --> jobs
+
+    catalog -->|"Recálculo lazy"| ranking
+    jobs -->|"Recálculo pós-extração"| ranking
+    jobs --> extractors
+
+    auth --> orm
+    catalog --> orm
+    ranking --> orm
+    extractors --> orm
+
+    orm -->|"psycopg3 (SSL / Pooled)"| db_catalog
+    orm -->|"psycopg3 (SSL / Pooled)"| db_users
+
+    auth -->|"OIDC / OAuth 2.0"| google_oauth
+    extractors -->|"HTTPX Stream"| imdb_ds
+    extractors -->|"HTTPX REST"| ext_apis
+```
+
+### Resumo dos Componentes
+
+| Camada | Componente | Responsabilidade | Principais Arquivos |
+| --- | --- | --- | --- |
+| **Frontend** | React SPA | Interface do usuário (*O que Assistir*, *Meus Critérios*, *Fontes & Cronjobs* e *Login*), servida estaticamente em `/app/static` | `frontend/src/App.tsx`, `frontend/src/api/client.ts`, `frontend/src/pages/` |
+| **Backend API** | Auth & RBAC | Autenticação Google OAuth 2.0 / OIDC, cookies assinados e controle de acesso (`admin` / `user`) | `backend/app/auth/router.py`, `security.py`, `deps.py` |
+| **Backend API** | Catálogo & Estados | Listagem paginada/filtrada de títulos rankeados e persistência de estado por usuário (`watched`, `watchlist`, `ignored`) | `backend/app/catalog/router.py` |
+| **Backend Core** | Motor de Ranking | Cálculo normalizado `0–10` por usuário sem penalizar fontes ausentes, com `score_delta`, `breakdown_json` e *bulk upsert* em lote | `backend/app/ranking/engine.py`, `router.py` |
+| **Backend ETL** | Orquestrador de Jobs & Cron | Execução manual/agendada (`inline` no Cloud Run ou `APScheduler` local), logs incrementais, recuperação de jobs travados (>20 min) e cancelamento manual | `backend/app/jobs/router.py`, `runner.py`, `scheduler.py` |
+| **Backend ETL** | Extratores Plugáveis | Ingestão em lote dos TSVs oficiais do IMDb e enriquecimento incremental via TMDb, MDBList, OMDb e Trakt | `backend/app/jobs/registry.py`, `imdb.py`, `tmdb.py`, `mdblist.py`, `omdb.py`, `trakt.py` |
+| **Dados** | SQLAlchemy + Neon PostgreSQL 16 | Migrações automáticas (`alembic upgrade head` no boot), seed idempotente, pool reciclável (`240s`) e tabelas de catálogo, usuários, ranking e jobs | `backend/app/database.py`, `models.py`, `seed.py`, `alembic/` |
+| **Infra GCP** | Cloud Run, Scheduler & Secret Manager | Execução serverless *scale-to-zero*, disparo diário do cron (`/api/internal/cron/tick`), build multi-stage e injeção segura de credenciais | `Dockerfile.cloudrun`, `cloudbuild.yaml`, `deploy/DEPLOY_GCP_NEON.md` |
+
+---
+
 ## Como Rodar com Docker Compose (Recomendado)
 
 ### 1. Configurar variáveis de ambiente

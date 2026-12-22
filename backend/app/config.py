@@ -17,6 +17,7 @@ class Settings(BaseSettings):
 
     # Execução de jobs: "worker" (docker-compose com APScheduler) | "inline" (Cloud Run / serverless)
     job_execution_mode: str = "worker"
+    stale_job_timeout_minutes: int = 20
     cron_secret: str = ""
     static_dir: str = ""
 

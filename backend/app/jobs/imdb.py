@@ -9,13 +9,24 @@ from typing import Any
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, upsert_title_rating
-from app.models import Genre, Title, TitleGenre, utcnow
+from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn
+from app.models import Genre, Title, TitleGenre, TitleRating, utcnow
 
 IMDB_RATINGS_URL = "https://datasets.imdbws.com/title.ratings.tsv.gz"
 IMDB_BASICS_URL = "https://datasets.imdbws.com/title.basics.tsv.gz"
+
+
+def _dialect_insert(db: Session, model: Any):
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        return pg_insert(model)
+    if dialect == "sqlite":
+        return sqlite_insert(model)
+    raise RuntimeError(f"Dialeto SQL não suportado para bulk upsert: {dialect}")
 
 
 def _parse_int(val: str | None) -> int | None:
@@ -43,11 +54,14 @@ class ImdbDatasetExtractor(BaseSourceExtractor):
 
     def _download_to_file(self, client: httpx.Client, url: str, dest: Path, log: LogFn) -> None:
         log(f"Baixando {url}...")
+        total_bytes = 0
         with client.stream("GET", url, follow_redirects=True, timeout=180.0) as resp:
             resp.raise_for_status()
             with dest.open("wb") as fh:
                 for chunk in resp.iter_bytes(chunk_size=1024 * 256):
                     fh.write(chunk)
+                    total_bytes += len(chunk)
+        log(f"Download concluído: {dest.name} ({total_bytes / (1024 * 1024):.1f} MB).")
 
     def ingest_streams(
         self,
@@ -73,12 +87,13 @@ class ImdbDatasetExtractor(BaseSourceExtractor):
 
         log(f"IMDb ratings filtrados (votos >= {min_votes}): {len(ratings_map)} títulos elegíveis.")
 
-        # Step 2: Parse basics and keep matching titles
+        # Step 2: Parse basics and keep matching unique titles
         candidates: list[dict[str, Any]] = []
+        seen_tconst: set[str] = set()
         basics_reader = csv.DictReader(basics_stream, delimiter="\t")
         for row in basics_reader:
             tconst = row.get("tconst")
-            if not tconst or tconst not in ratings_map:
+            if not tconst or tconst not in ratings_map or tconst in seen_tconst:
                 continue
             title_type = row.get("titleType", "")
             if allowed_types and title_type not in allowed_types:
@@ -86,6 +101,7 @@ class ImdbDatasetExtractor(BaseSourceExtractor):
             if row.get("isAdult") == "1":
                 continue
 
+            seen_tconst.add(tconst)
             avg_rating, num_votes = ratings_map[tconst]
             raw_genres = row.get("genres") or ""
             genres = list(
@@ -112,88 +128,143 @@ class ImdbDatasetExtractor(BaseSourceExtractor):
         if max_titles > 0:
             candidates = candidates[:max_titles]
 
-        log(f"Processando {len(candidates)} títulos do catálogo IMDb...")
+        total_candidates = len(candidates)
+        log(f"Processando {total_candidates} títulos do catálogo IMDb em lotes...")
 
-        # Cache existing genres
-        genre_cache: dict[str, Genre] = {
-            g.name: g for g in db.scalars(select(Genre)).all()
+        if total_candidates == 0:
+            log("IMDb concluído: 0 títulos elegíveis para processar.")
+            return ExtractionResult()
+
+        # Step 3: Upsert all genres in a single batch
+        all_genre_names = sorted({g for item in candidates for g in item["genres"]})
+        if all_genre_names:
+            genre_insert = _dialect_insert(db, Genre).values([{"name": name} for name in all_genre_names])
+            db.execute(genre_insert.on_conflict_do_nothing(index_elements=["name"]))
+            db.flush()
+
+        genre_name_to_id: dict[str, int] = {
+            name: gid for name, gid in db.execute(select(Genre.name, Genre.id)).all()
         }
 
-        def get_or_create_genre(name: str) -> Genre:
-            if name not in genre_cache:
-                g = Genre(name=name)
-                db.add(g)
-                db.flush()
-                genre_cache[name] = g
-            return genre_cache[name]
+        # Step 4: Lightweight lookup of existing imdb_ids (no ORM relationship loading)
+        existing_imdb_ids: set[str] = set(db.scalars(select(Title.imdb_id)).all())
 
-        # Cache existing titles by imdb_id
-        existing_titles: dict[str, Title] = {
-            t.imdb_id: t for t in db.scalars(select(Title)).all()
-        }
+        dialect = db.get_bind().dialect.name
+        chunk_size = 1000 if dialect == "postgresql" else 50
+        log_step = 5000 if total_candidates >= 5000 else total_candidates
+        next_log_at = log_step
 
         result = ExtractionResult()
-        batch_counter = 0
 
-        for item in candidates:
-            imdb_id = item["imdb_id"]
-            title = existing_titles.get(imdb_id)
-            if title is None:
-                title = Title(
-                    imdb_id=imdb_id,
-                    title_type=item["title_type"],
-                    primary_title=item["primary_title"],
-                    original_title=item["original_title"],
-                    release_year=item["release_year"],
-                    end_year=item["end_year"],
-                    runtime_minutes=item["runtime_minutes"],
-                    imdb_rating=item["imdb_rating"],
-                    imdb_votes=item["imdb_votes"],
-                    streaming_providers=[],
+        # Step 5: Bulk upsert titles, ratings and title_genres in chunks
+        for start in range(0, total_candidates, chunk_size):
+            chunk = candidates[start : start + chunk_size]
+            now = utcnow()
+
+            created_in_chunk = sum(1 for item in chunk if item["imdb_id"] not in existing_imdb_ids)
+            updated_in_chunk = len(chunk) - created_in_chunk
+
+            title_rows = [
+                {
+                    "imdb_id": item["imdb_id"],
+                    "title_type": item["title_type"],
+                    "primary_title": item["primary_title"],
+                    "original_title": item["original_title"],
+                    "release_year": item["release_year"],
+                    "end_year": item["end_year"],
+                    "runtime_minutes": item["runtime_minutes"],
+                    "imdb_rating": item["imdb_rating"],
+                    "imdb_votes": item["imdb_votes"],
+                    "streaming_providers": [],
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                for item in chunk
+            ]
+
+            t_ins = _dialect_insert(db, Title).values(title_rows)
+            t_upsert = t_ins.on_conflict_do_update(
+                index_elements=["imdb_id"],
+                set_={
+                    "title_type": t_ins.excluded.title_type,
+                    "primary_title": t_ins.excluded.primary_title,
+                    "original_title": t_ins.excluded.original_title,
+                    "release_year": t_ins.excluded.release_year,
+                    "end_year": t_ins.excluded.end_year,
+                    "runtime_minutes": t_ins.excluded.runtime_minutes,
+                    "imdb_rating": t_ins.excluded.imdb_rating,
+                    "imdb_votes": t_ins.excluded.imdb_votes,
+                    "updated_at": t_ins.excluded.updated_at,
+                },
+            ).returning(Title.id, Title.imdb_id)
+
+            returned_rows = db.execute(t_upsert).all()
+            imdb_to_id = {imdb_id: tid for tid, imdb_id in returned_rows}
+
+            rating_rows = []
+            genre_pairs: set[tuple[int, int]] = set()
+            for item in chunk:
+                imdb_id = item["imdb_id"]
+                tid = imdb_to_id.get(imdb_id)
+                if tid is None:
+                    continue
+
+                raw_score = float(item["imdb_rating"])
+                clamped = round(max(0.0, min(10.0, raw_score)), 2)
+                rating_rows.append(
+                    {
+                        "title_id": tid,
+                        "source_code": "imdb_rating",
+                        "provider_code": self.code,
+                        "raw_score": raw_score,
+                        "raw_scale": "10",
+                        "normalized_score": clamped,
+                        "vote_count": item["imdb_votes"],
+                        "source_url": f"https://www.imdb.com/title/{imdb_id}/",
+                        "fetched_at": now,
+                    }
                 )
-                db.add(title)
-                db.flush()
-                existing_titles[imdb_id] = title
-                result.items_created += 1
 
                 for g_name in item["genres"]:
-                    g = get_or_create_genre(g_name)
-                    db.add(TitleGenre(title_id=title.id, genre_id=g.id))
-            else:
-                title.title_type = item["title_type"]
-                title.primary_title = item["primary_title"]
-                title.original_title = item["original_title"]
-                title.release_year = item["release_year"]
-                title.end_year = item["end_year"]
-                title.runtime_minutes = item["runtime_minutes"]
-                title.imdb_rating = item["imdb_rating"]
-                title.imdb_votes = item["imdb_votes"]
-                title.updated_at = utcnow()
-                result.items_updated += 1
+                    gid = genre_name_to_id.get(g_name)
+                    if gid is not None:
+                        genre_pairs.add((tid, gid))
 
-                if item["genres"] and not title.genres:
-                    for g_name in item["genres"]:
-                        g = get_or_create_genre(g_name)
-                        db.add(TitleGenre(title_id=title.id, genre_id=g.id))
+            if rating_rows:
+                r_ins = _dialect_insert(db, TitleRating).values(rating_rows)
+                r_upsert = r_ins.on_conflict_do_update(
+                    index_elements=["title_id", "source_code"],
+                    set_={
+                        "provider_code": r_ins.excluded.provider_code,
+                        "raw_score": r_ins.excluded.raw_score,
+                        "raw_scale": r_ins.excluded.raw_scale,
+                        "normalized_score": r_ins.excluded.normalized_score,
+                        "vote_count": r_ins.excluded.vote_count,
+                        "source_url": r_ins.excluded.source_url,
+                        "fetched_at": r_ins.excluded.fetched_at,
+                    },
+                )
+                db.execute(r_upsert)
 
-            upsert_title_rating(
-                db,
-                title_id=title.id,
-                source_code="imdb_rating",
-                provider_code=self.code,
-                raw_score=item["imdb_rating"],
-                raw_scale="10",
-                normalized_score=item["imdb_rating"],
-                vote_count=item["imdb_votes"],
-                source_url=f"https://www.imdb.com/title/{imdb_id}/",
-            )
+            if genre_pairs:
+                genre_rows = [{"title_id": tid, "genre_id": gid} for tid, gid in genre_pairs]
+                tg_ins = _dialect_insert(db, TitleGenre).values(genre_rows)
+                db.execute(tg_ins.on_conflict_do_nothing(index_elements=["title_id", "genre_id"]))
 
-            result.items_processed += 1
-            batch_counter += 1
-            if batch_counter % 500 == 0:
-                db.commit()
+            db.commit()
 
-        db.commit()
+            existing_imdb_ids.update(imdb_to_id.keys())
+            result.items_created += created_in_chunk
+            result.items_updated += updated_in_chunk
+            result.items_processed += len(chunk)
+
+            if result.items_processed >= next_log_at and result.items_processed < total_candidates:
+                log(
+                    f"Progresso IMDb: {result.items_processed}/{total_candidates} títulos "
+                    f"(+{result.items_created} criados, ~{result.items_updated} atualizados)..."
+                )
+                next_log_at += log_step
+
         log(
             f"IMDb concluído: {result.items_processed} processados "
             f"({result.items_created} criados, {result.items_updated} atualizados)."

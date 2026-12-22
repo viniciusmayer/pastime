@@ -10,6 +10,7 @@ import {
   Shield,
   Terminal,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { DataSource, JobRun, User } from '../types';
@@ -41,6 +42,20 @@ function formatDate(iso: string | null): string {
   });
 }
 
+function formatDuration(startedAt: string | null, finishedAt: string | null): string | null {
+  if (!startedAt) return null;
+  const startMs = new Date(startedAt).getTime();
+  const endMs = finishedAt ? new Date(finishedAt).getTime() : Date.now();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
+  const totalSec = Math.floor((endMs - startMs) / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins < 60) return `${mins}m ${secs}s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
 export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) => {
   const [sources, setSources] = useState<DataSource[]>([]);
   const [runs, setRuns] = useState<JobRun[]>([]);
@@ -52,6 +67,7 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
   const [loading, setLoading] = useState(true);
   const [savingCode, setSavingCode] = useState<string | null>(null);
   const [triggeringCode, setTriggeringCode] = useState<string | null>(null);
+  const [cancelingRunId, setCancelingRunId] = useState<number | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -165,6 +181,26 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
       });
     } finally {
       setTriggeringCode(null);
+    }
+  };
+
+  const handleCancelRun = async (runId: number) => {
+    setCancelingRunId(runId);
+    setBanner(null);
+    try {
+      await api.cancelJobRun(runId);
+      setBanner({
+        type: 'ok',
+        text: `Execução #${runId} cancelada e fonte destravada com sucesso.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao cancelar execução',
+      });
+    } finally {
+      setCancelingRunId(null);
     }
   };
 
@@ -425,16 +461,37 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
                       <td className="px-4 py-3 font-mono text-slate-300">
                         {run.items_processed} / +{run.items_created} / ~{run.items_updated}
                       </td>
-                      <td className="px-4 py-3 text-slate-400">{formatDate(run.started_at || run.created_at)}</td>
+                      <td className="px-4 py-3 text-slate-400">
+                        <div>{formatDate(run.started_at || run.created_at)}</div>
+                        {formatDuration(run.started_at, run.finished_at) && (
+                          <div className="text-[10px] text-slate-500">
+                            {run.finished_at ? 'Duração: ' : 'Decorrido: '}
+                            {formatDuration(run.started_at, run.finished_at)}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3">
-                        <button
-                          onClick={() =>
-                            setExpandedRunId(expandedRunId === run.id ? null : run.id)
-                          }
-                          className="text-amber-300 hover:underline font-medium"
-                        >
-                          {expandedRunId === run.id ? 'Ocultar' : 'Ver log'}
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            onClick={() =>
+                              setExpandedRunId(expandedRunId === run.id ? null : run.id)
+                            }
+                            className="text-amber-300 hover:underline font-medium"
+                          >
+                            {expandedRunId === run.id ? 'Ocultar' : 'Ver log'}
+                          </button>
+                          {(run.status === 'running' || run.status === 'queued') && (
+                            <button
+                              onClick={() => handleCancelRun(run.id)}
+                              disabled={cancelingRunId === run.id}
+                              className="inline-flex items-center gap-1 text-rose-300 hover:text-rose-200 hover:underline font-medium disabled:opacity-50"
+                              title="Marcar execução travada como falha e destravar a fonte"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              {cancelingRunId === run.id ? 'Cancelando...' : 'Cancelar'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                     {expandedRunId === run.id && (

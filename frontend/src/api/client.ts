@@ -104,6 +104,8 @@ export const api = {
   triggerSourceRun: (code: string) =>
     request<JobRun>(`/api/admin/sources/${code}/run`, { method: 'POST' }),
   getJobRuns: (limit = 30) => request<JobRun[]>(`/api/admin/jobs/runs?limit=${limit}`),
+  cancelJobRun: (runId: number) =>
+    request<JobRun>(`/api/admin/jobs/runs/${runId}/cancel`, { method: 'POST' }),
   getUsers: () => request<User[]>('/api/admin/users'),
   updateUserRole: (userId: string, role: 'admin' | 'user') =>
     request<User>(`/api/admin/users/${userId}/role`, {

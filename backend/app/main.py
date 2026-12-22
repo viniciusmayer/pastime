@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -14,14 +15,26 @@ from app.catalog.router import router as catalog_router
 from app.config import get_settings
 from app.database import SessionLocal
 from app.jobs.router import cron_router, router as jobs_router
+from app.jobs.runner import reap_stale_job_runs
 from app.ranking.router import router as ranking_router
 from app.seed import seed_initial_data
 
 
+def _configure_logging() -> None:
+    app_logger = logging.getLogger("pastime")
+    app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s [%(name)s] %(message)s"))
+        app_logger.addHandler(handler)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    _configure_logging()
     with SessionLocal() as db:
         seed_initial_data(db)
+        reap_stale_job_runs(db)
     yield
 
 

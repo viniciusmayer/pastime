@@ -151,3 +151,85 @@ def test_static_spa_serving_does_not_shadow_api(db_session: Session, tmp_path: P
             assert missing_api.status_code == 404
     finally:
         get_settings.cache_clear()
+
+
+def test_stale_running_job_is_auto_reaped_and_source_unlocked(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    monkeypatch.setenv("JOB_EXECUTION_MODE", "inline")
+    monkeypatch.setenv("STALE_JOB_TIMEOUT_MINUTES", "20")
+    get_settings.cache_clear()
+    monkeypatch.setattr("app.jobs.runner.get_extractor", lambda _code: _FakeExtractor())
+
+    imdb = db_session.scalar(select(DataSource).where(DataSource.code == "imdb"))
+    assert imdb is not None
+
+    # Simulate a zombie run left in `running` from 2 hours ago with past next_run_at
+    old_time = utcnow() - timedelta(hours=2)
+    zombie = JobRun(
+        source_id=imdb.id,
+        trigger_type="manual",
+        status="running",
+        started_at=old_time,
+        created_at=old_time,
+        log_output="[14:50:29] Iniciando extração...",
+    )
+    imdb.last_status = "running"
+    imdb.last_run_at = None
+    imdb.next_run_at = old_time
+    db_session.add(zombie)
+    db_session.commit()
+    zombie_id = zombie.id
+
+    try:
+        login = client.post("/api/auth/dev-login", json={"email": "viniciusmayer@gmail.com"})
+        assert login.status_code == 200
+
+        # Listing sources automatically reaps the stale job and recalculates next_run_at
+        sources_resp = client.get("/api/admin/sources")
+        assert sources_resp.status_code == 200
+        imdb_out = next(s for s in sources_resp.json() if s["code"] == "imdb")
+        assert imdb_out["last_status"] == "failed"
+        assert imdb_out["last_run_at"] is not None
+
+        db_session.expire_all()
+        reaped_run = db_session.scalar(select(JobRun).where(JobRun.id == zombie_id))
+        assert reaped_run is not None
+        assert reaped_run.status == "failed"
+        assert reaped_run.finished_at is not None
+        assert "Iniciando extração" in (reaped_run.log_output or "")
+        assert "interrompida abruptamente" in (reaped_run.error_message or "")
+
+        # Now triggering IMDb again succeeds instead of returning 409 Conflict
+        run_resp = client.post("/api/admin/sources/imdb/run")
+        assert run_resp.status_code == 202
+        assert run_resp.json()["status"] == "success"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_admin_can_manually_cancel_running_job(client: TestClient, db_session: Session):
+    imdb = db_session.scalar(select(DataSource).where(DataSource.code == "imdb"))
+    assert imdb is not None
+
+    active = JobRun(
+        source_id=imdb.id,
+        trigger_type="manual",
+        status="running",
+        started_at=utcnow(),
+    )
+    imdb.last_status = "running"
+    db_session.add(active)
+    db_session.commit()
+
+    client.post("/api/auth/dev-login", json={"email": "viniciusmayer@gmail.com"})
+    cancel_resp = client.post(f"/api/admin/jobs/runs/{active.id}/cancel")
+    assert cancel_resp.status_code == 200
+    body = cancel_resp.json()
+    assert body["status"] == "failed"
+    assert body["finished_at"] is not None
+    assert "cancelada manualmente" in (body["error_message"] or "")
+
+    # Canceling an already-finished run returns 409
+    again = client.post(f"/api/admin/jobs/runs/{active.id}/cancel")
+    assert again.status_code == 409

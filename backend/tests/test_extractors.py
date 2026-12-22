@@ -46,6 +46,43 @@ def test_imdb_extractor_ingests_tsv_streams(db_session: Session):
     assert shawshank.release_year == 1994
     assert [g.name for g in shawshank.genres] == ["Drama"]
 
+    # Enrich shawshank with TMDb metadata, then re-run IMDb bulk upsert and verify metadata is preserved
+    shawshank.pt_br_title = "Um Sonho de Liberdade"
+    shawshank.streaming_providers = [{"name": "Max"}]
+    db_session.commit()
+
+    ratings_tsv_v2 = (
+        "tconst\taverageRating\tnumVotes\n"
+        "tt0111161\t9.4\t3000000\n"
+        "tt0903747\t9.5\t2100000\n"
+        "tt0468569\t9.0\t2800000\n"
+    )
+    basics_tsv_v2 = (
+        "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n"
+        "tt0111161\tmovie\tThe Shawshank Redemption\tThe Shawshank Redemption\t0\t1994\t\\N\t142\tDrama\n"
+        "tt0111161\tmovie\tDuplicate Row Ignored\tDuplicate\t0\t1994\t\\N\t142\tDrama\n"
+        "tt0903747\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t45\tCrime,Drama,Thriller\n"
+        "tt0468569\tmovie\tThe Dark Knight\tThe Dark Knight\t0\t2008\t\\N\t152\tAction,Crime,Drama\n"
+    )
+    res2 = extractor.ingest_streams(
+        db_session,
+        io.StringIO(ratings_tsv_v2),
+        io.StringIO(basics_tsv_v2),
+        config={"min_votes": 1000, "title_types": ["movie", "tvSeries"], "max_titles": 100},
+        log=lambda _msg: None,
+    )
+    assert res2.items_processed == 3
+    assert res2.items_created == 1
+    assert res2.items_updated == 2
+
+    db_session.expire_all()
+    shawshank_after = db_session.scalar(select(Title).where(Title.imdb_id == "tt0111161"))
+    assert shawshank_after is not None
+    assert shawshank_after.imdb_rating == 9.4
+    assert shawshank_after.imdb_votes == 3000000
+    assert shawshank_after.pt_br_title == "Um Sonho de Liberdade"
+    assert shawshank_after.streaming_providers == [{"name": "Max"}]
+
 
 def test_multi_source_enrichment_payloads(db_session: Session):
     title = Title(

@@ -12,7 +12,7 @@ from app.auth.deps import require_admin
 from app.config import get_settings
 from app.database import get_db
 from app.jobs.registry import get_extractor
-from app.jobs.runner import enqueue_source_run, execute_job_run
+from app.jobs.runner import cancel_job_run, enqueue_source_run, execute_job_run, reap_stale_job_runs
 from app.models import DataSource, JobRun, User, utcnow
 from app.schemas import DataSourceOut, DataSourceUpdateIn, JobRunOut
 from app.seed import compute_next_run
@@ -77,6 +77,7 @@ def list_data_sources(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    reap_stale_job_runs(db)
     sources = list(db.scalars(select(DataSource).order_by(DataSource.id.asc())).all())
     return [_serialize_source(db, s) for s in sources]
 
@@ -121,6 +122,7 @@ def trigger_source_run(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    reap_stale_job_runs(db)
     source = db.scalar(select(DataSource).where(DataSource.code == code))
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fonte de dados não encontrada.")
@@ -153,6 +155,7 @@ def list_job_runs(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    reap_stale_job_runs(db)
     stmt = select(JobRun).order_by(desc(JobRun.created_at)).limit(limit)
     if source_code:
         src = db.scalar(select(DataSource).where(DataSource.code == source_code))
@@ -163,6 +166,22 @@ def list_job_runs(
     runs = list(db.scalars(stmt).all())
     source_map = {s.id: s for s in db.scalars(select(DataSource)).all()}
     return [_serialize_run(r, source_map.get(r.source_id)) for r in runs]
+
+
+@router.post("/jobs/runs/{run_id}/cancel", response_model=JobRunOut)
+def cancel_admin_job_run(
+    run_id: int,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        run = cancel_job_run(db, run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Execução não encontrada.")
+    source = db.scalar(select(DataSource).where(DataSource.id == run.source_id))
+    return _serialize_run(run, source)
 
 
 def _verify_cron_secret(
@@ -209,6 +228,7 @@ def run_due_cron_sources(
     Executa sincronamente as fontes ativas cujo `next_run_at` já venceu (ou todas se `force=true`),
     mantendo a CPU alocada no Cloud Run e permitindo que o Neon volte a scale-to-zero após terminar.
     """
+    reap_stale_job_runs(db)
     now = utcnow()
     sources = list(db.scalars(select(DataSource).order_by(DataSource.id.asc())).all())
     executed: list[dict] = []
@@ -266,6 +286,7 @@ def run_specific_cron_source(
     db: Session = Depends(get_db),
 ):
     """Permite ao Google Cloud Scheduler disparar uma fonte específica (ex.: imdb, tmdb, mdblist)."""
+    reap_stale_job_runs(db)
     source = db.scalar(select(DataSource).where(DataSource.code == code))
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fonte de dados não encontrada.")

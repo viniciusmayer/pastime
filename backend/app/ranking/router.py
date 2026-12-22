@@ -14,6 +14,7 @@ from app.schemas import (
     RecalculateResultOut,
     UserStreamingProvidersUpdateIn,
 )
+from app.security_middleware import enforce_ranking_recalc_cooldown
 from app.seed import ensure_default_ranking_config
 
 router = APIRouter(prefix="/api/ranking", tags=["ranking"])
@@ -65,6 +66,7 @@ def update_my_ranking_config(
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ):
+    enforce_ranking_recalc_cooldown(user.id)
     cfg = ensure_default_ranking_config(db, user)
     cfg.preset_name = payload.preset_name
     cfg.weights_json = payload.weights.model_dump()
@@ -102,6 +104,7 @@ def trigger_my_recalculation(
     user: User = Depends(require_user),
     db: Session = Depends(get_db),
 ):
+    enforce_ranking_recalc_cooldown(user.id)
     cfg = ensure_default_ranking_config(db, user)
     db.commit()
     titles_ranked, duration_ms = recalculate_user_ranking(db, user)

@@ -11,29 +11,51 @@ COPY frontend/ ./
 RUN npm run build
 
 # ==========================================
-# Stage 2: Runtime unificado para Cloud Run
-# (FastAPI serve /api/* + SPA estática)
+# Stage 2: Build das dependências Python
+# (compiladores ficam isolados neste stage)
 # ==========================================
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim AS backend-builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PORT=8080 \
-    STATIC_DIR=/app/static \
-    JOB_EXECUTION_MODE=inline
+    PYTHONUNBUFFERED=1
 
-WORKDIR /app
+WORKDIR /build
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+# ==========================================
+# Stage 3: Runtime mínimo e sem root (Cloud Run)
+# (FastAPI serve /api/* + SPA estática)
+# ==========================================
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
+    PORT=8080 \
+    STATIC_DIR=/app/static \
+    JOB_EXECUTION_MODE=inline
+
+WORKDIR /app
+
+COPY --from=backend-builder /opt/venv /opt/venv
 COPY backend/ ./
 COPY --from=frontend-builder /frontend/dist /app/static
+
+RUN groupadd --system appgroup \
+    && useradd --system --gid appgroup --no-create-home appuser \
+    && chown -R appuser:appgroup /app
+
+USER appuser
 
 EXPOSE 8080
 

@@ -8,7 +8,7 @@ from sqlalchemy import nullsfirst, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, upsert_title_rating
+from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, sanitize_log_text, upsert_title_rating
 from app.models import Title, utcnow
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
@@ -162,7 +162,7 @@ class TmdbExtractor(BaseSourceExtractor):
                     if enriched:
                         result.items_updated += 1
                 except Exception as exc:
-                    log(f"TMDb erro em {title.imdb_id}: {exc}")
+                    log(f"TMDb erro em {title.imdb_id}: {sanitize_log_text(exc)}")
                     title.tmdb_fetched_at = utcnow()
                     result.items_processed += 1
 

@@ -8,7 +8,14 @@ from sqlalchemy import nullsfirst, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, upsert_title_rating
+from app.jobs.base import (
+    BaseSourceExtractor,
+    ExtractionResult,
+    LogFn,
+    sanitize_http_url,
+    sanitize_log_text,
+    upsert_title_rating,
+)
 from app.models import Title, utcnow
 
 MDBLIST_API_URL = "https://mdblist.com/api/"
@@ -107,7 +114,7 @@ class MdbListExtractor(BaseSourceExtractor):
                 raw_scale=scale,
                 normalized_score=norm_val,
                 vote_count=int(votes) if votes is not None else None,
-                source_url=url if isinstance(url, str) and url.startswith("http") else None,
+                source_url=sanitize_http_url(url) if isinstance(url, str) else None,
             )
             ratings_written += 1
 
@@ -150,7 +157,7 @@ class MdbListExtractor(BaseSourceExtractor):
                     if written > 0:
                         result.items_updated += 1
                 except Exception as exc:
-                    log(f"MDBList erro em {title.imdb_id}: {exc}")
+                    log(f"MDBList erro em {title.imdb_id}: {sanitize_log_text(exc)}")
                     title.mdblist_fetched_at = utcnow()
                     result.items_processed += 1
 

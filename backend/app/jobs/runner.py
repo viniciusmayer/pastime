@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
+from app.jobs.base import sanitize_log_text
 from app.jobs.registry import get_extractor
 from app.models import DataSource, JobRun, utcnow
 from app.seed import compute_next_run
@@ -166,10 +167,11 @@ def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None
         logs: list[str] = []
 
         def log_fn(msg: str) -> None:
+            safe_msg = sanitize_log_text(msg)
             ts = utcnow().strftime("%H:%M:%S")
-            line = f"[{ts}] {msg}"
+            line = f"[{ts}] {safe_msg}"
             logs.append(line)
-            logger.info("[%s] %s", source_code, msg)
+            logger.info("[%s] %s", source_code, safe_msg)
             _persist_run_log(session, run_id, run, "\n".join(logs))
 
         try:
@@ -200,10 +202,12 @@ def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None
             run = session.scalar(select(JobRun).where(JobRun.id == job_run_id))
             source = session.scalar(select(DataSource).where(DataSource.id == run.source_id)) if run else None
             if run is not None:
+                safe_err = sanitize_log_text(exc)
+                safe_tb = sanitize_log_text(traceback.format_exc())
                 run.status = "failed"
-                run.error_message = str(exc)
-                logs.append(f"[ERRO] {exc}")
-                logs.append(traceback.format_exc())
+                run.error_message = safe_err
+                logs.append(f"[ERRO] {safe_err}")
+                logs.append(safe_tb)
                 run.log_output = "\n".join(logs)
                 run.finished_at = utcnow()
             if source is not None:
@@ -211,7 +215,7 @@ def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None
                 source.last_status = "failed"
                 source.next_run_at = compute_next_run(source.cron_expression, source.enabled)
             session.commit()
-            logger.exception("Falha na execução do job %s", job_run_id)
+            logger.error("Falha na execução do job %s: %s", job_run_id, sanitize_log_text(exc))
 
         return run
     finally:

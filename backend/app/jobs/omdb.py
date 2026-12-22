@@ -8,7 +8,7 @@ from sqlalchemy import nullsfirst, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, upsert_title_rating
+from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, sanitize_log_text, upsert_title_rating
 from app.models import Title, utcnow
 
 OMDB_API_URL = "https://www.omdbapi.com/"
@@ -126,7 +126,7 @@ class OmdbExtractor(BaseSourceExtractor):
                     if written > 0:
                         result.items_updated += 1
                 except Exception as exc:
-                    log(f"OMDb erro em {title.imdb_id}: {exc}")
+                    log(f"OMDb erro em {title.imdb_id}: {sanitize_log_text(exc)}")
                     title.omdb_fetched_at = utcnow()
                     result.items_processed += 1
 

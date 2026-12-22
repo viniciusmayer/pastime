@@ -23,6 +23,19 @@ const LEVEL_PT: Record<string, string> = {
   high: 'Alto (3x)',
 };
 
+function safeExternalUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 interface TitleDetailModalProps {
   title: TitleItem | null;
   onClose: () => void;
@@ -114,27 +127,30 @@ export const TitleDetailModal: React.FC<TitleDetailModalProps> = ({ title, onClo
           {/* External Links */}
           <div className="flex flex-wrap gap-2 pt-1">
             <a
-              href={`https://www.imdb.com/title/${title.imdb_id}/`}
+              href={`https://www.imdb.com/title/${encodeURIComponent(title.imdb_id)}/`}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400/15 text-amber-300 border border-amber-400/30 text-xs font-medium hover:bg-amber-400/25"
             >
               Abrir no IMDb <ExternalLink className="w-3.5 h-3.5" />
             </a>
             {title.ratings
-              .filter((r) => r.source_url && r.source_code !== 'imdb_rating')
-              .map((r) => (
-                <a
-                  key={r.source_code}
-                  href={r.source_url!}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cinema-elevated text-slate-200 border border-cinema-border text-xs font-medium hover:border-slate-500"
-                >
-                  {ATTR_LABELS[r.source_code] || r.source_code}{' '}
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              ))}
+              .filter((r) => r.source_code !== 'imdb_rating' && safeExternalUrl(r.source_url))
+              .map((r) => {
+                const href = safeExternalUrl(r.source_url)!;
+                return (
+                  <a
+                    key={r.source_code}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cinema-elevated text-slate-200 border border-cinema-border text-xs font-medium hover:border-slate-500"
+                  >
+                    {ATTR_LABELS[r.source_code] || r.source_code}{' '}
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                );
+              })}
           </div>
         </div>
       </div>

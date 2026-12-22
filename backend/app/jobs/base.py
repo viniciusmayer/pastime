@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +13,31 @@ from sqlalchemy.orm import Session
 from app.models import TitleRating, utcnow
 
 LogFn = Callable[[str], None]
+
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:api_key|apikey|key|token|access_token|client_secret)=)([^&\s'\"\)<>]+)"
+)
+
+
+def sanitize_log_text(text: str | Exception) -> str:
+    """Redacts sensitive API keys/tokens from URLs inside error messages and tracebacks."""
+    return _SENSITIVE_QUERY_RE.sub(r"\1***REDACTED***", str(text))
+
+
+def sanitize_http_url(url: str | None) -> str | None:
+    """Validates and normalizes external HTTP(S) URLs, rejecting javascript:/data:/malformed schemes."""
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned or any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return None
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return None
+    return cleaned
 
 
 @dataclass
@@ -36,6 +63,7 @@ def upsert_title_rating(
 ) -> bool:
     """Insert or update a title's rating for a given source_code. Returns True if created, False if updated."""
     clamped = round(max(0.0, min(10.0, float(normalized_score))), 2)
+    safe_url = sanitize_http_url(source_url)
     existing = db.scalar(
         select(TitleRating).where(
             TitleRating.title_id == title_id,
@@ -51,7 +79,7 @@ def upsert_title_rating(
             raw_scale=raw_scale,
             normalized_score=clamped,
             vote_count=vote_count,
-            source_url=source_url,
+            source_url=safe_url,
             fetched_at=utcnow(),
         )
         db.add(rating)
@@ -64,8 +92,8 @@ def upsert_title_rating(
     existing.normalized_score = clamped
     if vote_count is not None:
         existing.vote_count = vote_count
-    if source_url:
-        existing.source_url = source_url
+    if safe_url:
+        existing.source_url = safe_url
     existing.fetched_at = utcnow()
     return False
 

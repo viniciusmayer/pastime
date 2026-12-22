@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import re
 from typing import Any
 
 import httpx
@@ -8,10 +9,11 @@ from sqlalchemy import nullsfirst, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, upsert_title_rating
+from app.jobs.base import BaseSourceExtractor, ExtractionResult, LogFn, sanitize_log_text, upsert_title_rating
 from app.models import Title, utcnow
 
 TRAKT_API_BASE = "https://api.trakt.tv"
+_SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 
 
 class TraktExtractor(BaseSourceExtractor):
@@ -50,6 +52,7 @@ class TraktExtractor(BaseSourceExtractor):
             return False
 
         url_kind = "movies" if item_type == "movie" else "shows"
+        safe_slug = str(slug) if isinstance(slug, str) and _SAFE_SLUG_RE.match(slug) else None
         upsert_title_rating(
             db,
             title_id=title.id,
@@ -59,7 +62,7 @@ class TraktExtractor(BaseSourceExtractor):
             raw_scale="10",
             normalized_score=float(rating),
             vote_count=int(votes) if votes is not None else None,
-            source_url=f"https://trakt.tv/{url_kind}/{slug}" if slug else None,
+            source_url=f"https://trakt.tv/{url_kind}/{safe_slug}" if safe_slug else None,
         )
         return True
 
@@ -98,7 +101,7 @@ class TraktExtractor(BaseSourceExtractor):
                     if enriched:
                         result.items_updated += 1
                 except Exception as exc:
-                    log(f"Trakt erro em {title.imdb_id}: {exc}")
+                    log(f"Trakt erro em {title.imdb_id}: {sanitize_log_text(exc)}")
                     title.trakt_fetched_at = utcnow()
                     result.items_processed += 1
 

@@ -17,6 +17,7 @@ from app.database import SessionLocal
 from app.jobs.router import cron_router, router as jobs_router
 from app.jobs.runner import reap_stale_job_runs
 from app.ranking.router import router as ranking_router
+from app.security_middleware import SecurityMiddleware
 from app.seed import seed_initial_data
 
 
@@ -32,6 +33,7 @@ def _configure_logging() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _configure_logging()
+    get_settings().validate_production_security()
     with SessionLocal() as db:
         seed_initial_data(db)
         reap_stale_job_runs(db)
@@ -40,10 +42,15 @@ async def lifespan(_app: FastAPI):
 
 def create_app(run_lifespan: bool = True) -> FastAPI:
     settings = get_settings()
+    docs_enabled = settings.enable_api_docs
+
     app = FastAPI(
         title="pastime API",
         version="2.0.0",
         description="Plataforma multi-fonte e multi-usuário de ranking personalizado de filmes e séries.",
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
         lifespan=lifespan if run_lifespan else None,
     )
 
@@ -55,20 +62,12 @@ def create_app(run_lifespan: bool = True) -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(
-            dict.fromkeys(
-                [
-                    settings.frontend_url,
-                    "https://pastime.eleonorvinicius.com",
-                    "http://localhost:5173",
-                    "http://127.0.0.1:5173",
-                ]
-            )
-        ),
+        allow_origins=settings.allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Cron-Secret", "Authorization", "X-Requested-With"],
     )
+    app.add_middleware(SecurityMiddleware)
 
     app.include_router(auth_router)
     app.include_router(ranking_router)
@@ -91,6 +90,8 @@ def create_app(run_lifespan: bool = True) -> FastAPI:
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
             if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if not docs_enabled and full_path in ("docs", "redoc", "openapi.json"):
                 raise HTTPException(status_code=404, detail="Not Found")
             if full_path:
                 candidate = (static_root / full_path).resolve()

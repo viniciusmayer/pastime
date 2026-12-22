@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 from app.config import get_settings
 from app.database import Base, get_db
 from app.main import create_app
+from app.security_middleware import rate_limiter
 from app.seed import seed_initial_data
 
 
@@ -16,7 +17,9 @@ from app.seed import seed_initial_data
 def db_session(monkeypatch: pytest.MonkeyPatch) -> Session:
     monkeypatch.setenv("DEV_AUTH_BYPASS", "true")
     monkeypatch.setenv("JOB_EXECUTION_MODE", "worker")
+    monkeypatch.setenv("RANKING_RECALC_COOLDOWN_SECONDS", "0")
     get_settings.cache_clear()
+    rate_limiter.reset()
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -31,6 +34,7 @@ def db_session(monkeypatch: pytest.MonkeyPatch) -> Session:
     finally:
         db.close()
         Base.metadata.drop_all(bind=engine)
+        rate_limiter.reset()
         get_settings.cache_clear()
 
 

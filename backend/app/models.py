@@ -88,7 +88,7 @@ class Title(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     imdb_id: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
-    tmdb_id: Mapped[int | None] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    tmdb_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     title_type: Mapped[str] = mapped_column(String(32), index=True, nullable=False, default="movie")
     primary_title: Mapped[str] = mapped_column(String(512), index=True, nullable=False)
     original_title: Mapped[str | None] = mapped_column(String(512), nullable=True)

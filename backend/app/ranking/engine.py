@@ -420,7 +420,7 @@ def recalculate_user_ranking(db: Session, user: User) -> tuple[int, int]:
 
     dialect = db.get_bind().dialect.name
     chunk_size = 1000 if dialect == "postgresql" else 50
-    for idx in range(0, len(upsert_rows), chunk_size):
+    for chunk_num, idx in enumerate(range(0, len(upsert_rows), chunk_size), start=1):
         chunk = upsert_rows[idx : idx + chunk_size]
         ins = _dialect_insert(db, UserTitleRanking).values(chunk)
         db.execute(
@@ -436,6 +436,8 @@ def recalculate_user_ranking(db: Session, user: User) -> tuple[int, int]:
                 },
             )
         )
+        if dialect == "postgresql" and chunk_num % 10 == 0:
+            db.commit()
 
     # Delete stale rows for titles filtered out by min_votes_filter (in chunks)
     stale_ids = [tid for tid in existing_scores.keys() if tid not in eligible_ids]

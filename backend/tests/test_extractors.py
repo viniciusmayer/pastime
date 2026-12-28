@@ -222,3 +222,45 @@ def test_execute_job_run_updates_status_and_recalculates_rankings(db_session: Se
     assert ranking is not None
     assert ranking.score > 0
 
+
+def test_tmdb_allows_same_tmdb_id_for_movie_and_tv_series(db_session: Session):
+    """Regression test: TMDb movie 269 (Breathless) and TV series 269 (One Tree Hill) share ID 269."""
+    movie = Title(
+        imdb_id="tt0053472",
+        title_type="movie",
+        primary_title="Breathless",
+        release_year=1960,
+        streaming_providers=[],
+    )
+    series = Title(
+        imdb_id="tt0368530",
+        title_type="tvSeries",
+        primary_title="One Tree Hill",
+        release_year=2003,
+        streaming_providers=[],
+    )
+    db_session.add_all([movie, series])
+    db_session.commit()
+
+    extractor = TmdbExtractor()
+    extractor.enrich_title_from_payload(
+        db_session,
+        movie,
+        find_data={
+            "movie_results": [{"id": 269, "title": "Acossado", "vote_average": 7.6, "vote_count": 2000}]
+        },
+    )
+    extractor.enrich_title_from_payload(
+        db_session,
+        series,
+        find_data={
+            "tv_results": [{"id": 269, "name": "Lances da Vida", "vote_average": 7.7, "vote_count": 1500}]
+        },
+    )
+    db_session.commit()
+
+    assert movie.tmdb_id == 269
+    assert movie.pt_br_title == "Acossado"
+    assert series.tmdb_id == 269
+    assert series.pt_br_title == "Lances da Vida"
+

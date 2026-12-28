@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
@@ -13,6 +14,67 @@ from app.models import Title, utcnow
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p"
+TV_TITLE_TYPES = {"tvSeries", "tvMiniSeries"}
+
+
+def _pick_tmdb_entry(
+    find_data: dict[str, Any],
+    title_type: str,
+) -> tuple[str | None, dict[str, Any] | None]:
+    movie_results = find_data.get("movie_results") or []
+    tv_results = find_data.get("tv_results") or []
+
+    if title_type in TV_TITLE_TYPES:
+        if tv_results:
+            return "tv", tv_results[0]
+        if movie_results:
+            return "movie", movie_results[0]
+        return None, None
+
+    if movie_results:
+        return "movie", movie_results[0]
+    if tv_results:
+        return "tv", tv_results[0]
+    return None, None
+
+
+def _fetch_tmdb_for_title(
+    client: httpx.Client,
+    api_key: str,
+    imdb_id: str,
+    title_type: str,
+    language: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool, str | None]:
+    """Performs read-only HTTP calls to TMDb (safe to run in worker threads)."""
+    try:
+        resp = client.get(
+            f"{TMDB_API_BASE}/find/{imdb_id}",
+            params={
+                "api_key": api_key,
+                "external_source": "imdb_id",
+                "language": language,
+            },
+        )
+        if resp.status_code == 429:
+            return None, None, True, None
+        resp.raise_for_status()
+        find_data = resp.json()
+
+        media_type, entry = _pick_tmdb_entry(find_data, title_type)
+        providers_data = None
+        if media_type and entry and entry.get("id"):
+            p_resp = client.get(
+                f"{TMDB_API_BASE}/{media_type}/{entry['id']}/watch/providers",
+                params={"api_key": api_key},
+            )
+            if p_resp.status_code == 429:
+                return find_data, None, True, None
+            if p_resp.status_code == 200:
+                providers_data = p_resp.json()
+
+        return find_data, providers_data, False, None
+    except Exception as exc:
+        return None, None, False, sanitize_log_text(exc)
 
 
 class TmdbExtractor(BaseSourceExtractor):
@@ -41,11 +103,7 @@ class TmdbExtractor(BaseSourceExtractor):
         providers_data: dict[str, Any] | None = None,
         watch_region: str = "BR",
     ) -> bool:
-        movie_results = find_data.get("movie_results") or []
-        tv_results = find_data.get("tv_results") or []
-
-        media_type = "movie" if movie_results else ("tv" if tv_results else None)
-        entry = movie_results[0] if movie_results else (tv_results[0] if tv_results else None)
+        media_type, entry = _pick_tmdb_entry(find_data, title.title_type)
 
         title.tmdb_fetched_at = utcnow()
         if not entry or not media_type:
@@ -53,10 +111,7 @@ class TmdbExtractor(BaseSourceExtractor):
 
         tmdb_id = entry.get("id")
         if tmdb_id:
-            # Avoid unique constraint collision if another title already owns tmdb_id
-            conflict = db.scalar(select(Title).where(Title.tmdb_id == tmdb_id, Title.id != title.id))
-            if conflict is None:
-                title.tmdb_id = int(tmdb_id)
+            title.tmdb_id = int(tmdb_id)
 
         localized_title = entry.get("title") or entry.get("name")
         if localized_title:
@@ -116,59 +171,67 @@ class TmdbExtractor(BaseSourceExtractor):
         watch_region = str(config.get("watch_region", "BR"))
 
         candidates = self._select_candidates(db, batch_limit, refresh_after_days)
-        log(f"TMDb: selecionados {len(candidates)} títulos para enriquecimento.")
+        total = len(candidates)
+        log(f"TMDb: selecionados {total} títulos para enriquecimento.")
 
         result = ExtractionResult()
-        with httpx.Client(timeout=20.0, headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"}) as client:
-            for title in candidates:
-                try:
-                    resp = client.get(
-                        f"{TMDB_API_BASE}/find/{title.imdb_id}",
-                        params={
-                            "api_key": api_key,
-                            "external_source": "imdb_id",
-                            "language": language,
-                        },
+        if total == 0:
+            return result
+
+        chunk_size = 25
+        limits = httpx.Limits(max_connections=12, max_keepalive_connections=6)
+        with (
+            httpx.Client(
+                timeout=20.0,
+                limits=limits,
+                headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"},
+            ) as client,
+            ThreadPoolExecutor(max_workers=6) as pool,
+        ):
+            for start in range(0, total, chunk_size):
+                chunk = candidates[start : start + chunk_size]
+                futures = [
+                    pool.submit(
+                        _fetch_tmdb_for_title,
+                        client,
+                        api_key,
+                        t.imdb_id,
+                        t.title_type,
+                        language,
                     )
-                    if resp.status_code == 429:
+                    for t in chunk
+                ]
+
+                rate_limited = False
+                for title, fut in zip(chunk, futures):
+                    find_data, providers_data, was_429, err_msg = fut.result()
+                    if was_429:
                         log("TMDb: rate limit atingido (429), encerrando lote parcialmente.")
                         result.partial = True
+                        rate_limited = True
                         break
-                    resp.raise_for_status()
-                    find_data = resp.json()
-
-                    providers_data = None
-                    movie_res = find_data.get("movie_results") or []
-                    tv_res = find_data.get("tv_results") or []
-                    if movie_res and movie_res[0].get("id"):
-                        p_resp = client.get(
-                            f"{TMDB_API_BASE}/movie/{movie_res[0]['id']}/watch/providers",
-                            params={"api_key": api_key},
+                    if err_msg:
+                        log(f"TMDb erro em {title.imdb_id}: {err_msg}")
+                        title.tmdb_fetched_at = utcnow()
+                        result.items_processed += 1
+                        continue
+                    if find_data is not None:
+                        enriched = self.enrich_title_from_payload(
+                            db, title, find_data, providers_data=providers_data, watch_region=watch_region
                         )
-                        if p_resp.status_code == 200:
-                            providers_data = p_resp.json()
-                    elif tv_res and tv_res[0].get("id"):
-                        p_resp = client.get(
-                            f"{TMDB_API_BASE}/tv/{tv_res[0]['id']}/watch/providers",
-                            params={"api_key": api_key},
-                        )
-                        if p_resp.status_code == 200:
-                            providers_data = p_resp.json()
+                        result.items_processed += 1
+                        if enriched:
+                            result.items_updated += 1
 
-                    enriched = self.enrich_title_from_payload(
-                        db, title, find_data, providers_data=providers_data, watch_region=watch_region
+                db.commit()
+                if rate_limited:
+                    break
+
+                if result.items_processed % 250 == 0 and result.items_processed < total:
+                    log(
+                        f"TMDb progresso: {result.items_processed}/{total} "
+                        f"({result.items_updated} enriquecidos)..."
                     )
-                    result.items_processed += 1
-                    if enriched:
-                        result.items_updated += 1
-                except Exception as exc:
-                    log(f"TMDb erro em {title.imdb_id}: {sanitize_log_text(exc)}")
-                    title.tmdb_fetched_at = utcnow()
-                    result.items_processed += 1
 
-                if result.items_processed % 25 == 0:
-                    db.commit()
-
-        db.commit()
         log(f"TMDb concluído: {result.items_processed} processados, {result.items_updated} enriquecidos.")
         return result

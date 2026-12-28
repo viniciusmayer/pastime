@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import re
 from typing import Any
@@ -49,6 +50,22 @@ def parse_omdb_awards(raw: str | None) -> tuple[int, int, str | None]:
         total_noms = max(base_noms, lead_nom)
 
     return total_wins, total_noms, summary[:512]
+
+
+def _fetch_omdb_for_title(
+    client: httpx.Client,
+    api_key: str,
+    imdb_id: str,
+) -> tuple[dict[str, Any] | None, int | None, str | None]:
+    """Performs read-only HTTP call to OMDb API (safe to run in worker threads)."""
+    try:
+        resp = client.get(OMDB_API_URL, params={"apikey": api_key, "i": imdb_id})
+        if resp.status_code in (401, 429):
+            return None, resp.status_code, None
+        resp.raise_for_status()
+        return resp.json(), resp.status_code, None
+    except Exception as exc:
+        return None, None, sanitize_log_text(exc)
 
 
 class OmdbExtractor(BaseSourceExtractor):
@@ -154,36 +171,65 @@ class OmdbExtractor(BaseSourceExtractor):
         refresh_after_days = int(config.get("refresh_after_days", 45))
 
         candidates = self._select_candidates(db, daily_limit, refresh_after_days)
-        log(f"OMDb: selecionados {len(candidates)} títulos.")
+        total = len(candidates)
+        log(f"OMDb: selecionados {total} títulos.")
 
         result = ExtractionResult()
-        with httpx.Client(timeout=20.0, headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"}) as client:
-            for title in candidates:
-                try:
-                    resp = client.get(OMDB_API_URL, params={"apikey": api_key, "i": title.imdb_id})
-                    if resp.status_code in (401, 429):
-                        log(f"OMDb: limite diário ou erro de chave ({resp.status_code}).")
+        if total == 0:
+            return result
+
+        chunk_size = 50
+        limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
+        with (
+            httpx.Client(
+                timeout=20.0,
+                limits=limits,
+                headers={"User-Agent": "pastime/2.0 (+https://pastime.eleonorvinicius.com)"},
+            ) as client,
+            ThreadPoolExecutor(max_workers=10) as pool,
+        ):
+            for start in range(0, total, chunk_size):
+                chunk = candidates[start : start + chunk_size]
+                futures = [
+                    pool.submit(_fetch_omdb_for_title, client, api_key, t.imdb_id)
+                    for t in chunk
+                ]
+
+                stopped_for_limit = False
+                for title, fut in zip(chunk, futures):
+                    payload, status_code, err_msg = fut.result()
+                    if status_code in (401, 429):
+                        log(f"OMDb: limite diário ou erro de chave ({status_code}).")
                         result.partial = True
+                        stopped_for_limit = True
                         break
-                    resp.raise_for_status()
-                    payload = resp.json()
+                    if err_msg:
+                        log(f"OMDb erro em {title.imdb_id}: {err_msg}")
+                        title.omdb_fetched_at = utcnow()
+                        result.items_processed += 1
+                        continue
+                    if payload is None:
+                        continue
                     if "limit" in str(payload.get("Error", "")).lower():
                         log(f"OMDb: cota diária atingida ({payload.get('Error')}).")
                         result.partial = True
+                        stopped_for_limit = True
                         break
 
                     written = self.ingest_payload(db, title, payload)
                     result.items_processed += 1
                     if written > 0:
                         result.items_updated += 1
-                except Exception as exc:
-                    log(f"OMDb erro em {title.imdb_id}: {sanitize_log_text(exc)}")
-                    title.omdb_fetched_at = utcnow()
-                    result.items_processed += 1
 
-                if result.items_processed % 25 == 0:
-                    db.commit()
+                db.commit()
+                if stopped_for_limit:
+                    break
 
-        db.commit()
+                if result.items_processed % 500 == 0 and result.items_processed < total:
+                    log(
+                        f"OMDb progresso: {result.items_processed}/{total} "
+                        f"({result.items_updated} atualizados)..."
+                    )
+
         log(f"OMDb concluído: {result.items_processed} processados, {result.items_updated} atualizados.")
         return result

@@ -202,8 +202,8 @@ def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None
             run = session.scalar(select(JobRun).where(JobRun.id == job_run_id))
             source = session.scalar(select(DataSource).where(DataSource.id == run.source_id)) if run else None
             if run is not None:
-                safe_err = sanitize_log_text(exc)
-                safe_tb = sanitize_log_text(traceback.format_exc())
+                safe_err = sanitize_log_text(exc)[:2000]
+                safe_tb = sanitize_log_text(traceback.format_exc())[:4000]
                 run.status = "failed"
                 run.error_message = safe_err
                 logs.append(f"[ERRO] {safe_err}")

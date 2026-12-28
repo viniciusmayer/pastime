@@ -22,13 +22,14 @@ from app.jobs.runner import cancel_job_run, enqueue_source_run, execute_job_run,
 from app.models import DataSource, JobRun, User, utcnow
 from app.schemas import (
     CloudSchedulerJobOut,
+    DailySyncTriggerOut,
     DailySyncUpdateIn,
     DataSourceOut,
     DataSourceUpdateIn,
     JobRunOut,
     SchedulerOverviewOut,
 )
-from app.seed import compute_next_run
+from app.seed import DAILY_SYNC_CRON_PRESETS, compute_next_run, normalize_daily_sync_cron
 
 router = APIRouter(prefix="/api/admin", tags=["admin-jobs"])
 cron_router = APIRouter(prefix="/api/internal/cron", tags=["internal-cron"])
@@ -184,7 +185,7 @@ def update_daily_sync_scheduler(
         updated = cloud_scheduler.upsert_job(
             settings.gcp_daily_sync_job_name.strip(),
             schedule=expr,
-            time_zone=payload.time_zone.strip() or "UTC",
+            time_zone="UTC",
             uri=uri,
             cron_secret=settings.cron_secret.strip(),
             enabled=payload.enabled,
@@ -199,24 +200,52 @@ def update_daily_sync_scheduler(
     return _serialize_scheduler_job(updated)
 
 
-@router.post("/scheduler/daily-sync/run", response_model=CloudSchedulerJobOut)
+@router.post("/scheduler/daily-sync/run", response_model=DailySyncTriggerOut)
 def trigger_daily_sync_scheduler(
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    if not cloud_scheduler.is_configured():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Integração com Google Cloud Scheduler não está configurada neste ambiente.",
+    if cloud_scheduler.is_configured():
+        try:
+            job = cloud_scheduler.run_job_now(settings.gcp_daily_sync_job_name.strip())
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Erro ao disparar job no Google Cloud Scheduler: {sanitize_log_text(exc)[:300]}",
+            ) from exc
+        serialized = _serialize_scheduler_job(job)
+        return DailySyncTriggerOut(
+            mode="gcp",
+            job=serialized,
+            message=(
+                f"Job '{serialized.job_id}' disparado no Google Cloud Scheduler! "
+                "As fontes ativas e vencidas do cron genérico iniciarão em sequência."
+            ),
         )
-    try:
-        job = cloud_scheduler.run_job_now(settings.gcp_daily_sync_job_name.strip())
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Erro ao disparar job no Google Cloud Scheduler: {sanitize_log_text(exc)[:300]}",
-        ) from exc
-    return _serialize_scheduler_job(job)
+
+    # Local mode (without GCP Cloud Scheduler): chain all enabled daily_sync sources directly
+    execute_inline = settings.job_execution_mode.strip().lower() == "inline"
+    executed, skipped = _run_generic_daily_sync_chain(
+        db,
+        trigger_type="manual",
+        triggered_by_user_id=admin.id,
+        force_due=True,
+        execute_inline=execute_inline,
+    )
+    if executed:
+        verb = "executada(s)" if execute_inline else "enfileirada(s)"
+        codes = ", ".join(item["code"] for item in executed)
+        msg = f"Cron genérico disparado localmente: {len(executed)} fonte(s) {verb} em sequência ({codes})."
+    else:
+        msg = "Nenhuma fonte ativa e pronta para rodar no cron diário genérico."
+
+    return DailySyncTriggerOut(
+        mode="local",
+        executed=executed,
+        skipped=skipped,
+        message=msg,
+    )
 
 
 @router.get("/sources", response_model=list[DataSourceOut])
@@ -242,6 +271,9 @@ def update_data_source(
 
     prev_mode = source.scheduler_mode
 
+    if payload.scheduler_mode is not None:
+        source.scheduler_mode = payload.scheduler_mode
+
     if payload.cron_expression is not None:
         expr = payload.cron_expression.strip()
         if not croniter.is_valid(expr):
@@ -249,13 +281,20 @@ def update_data_source(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"Expressão cron inválida: '{expr}'. Use o formato padrão de 5 campos (ex.: '0 3 * * *').",
             )
+        if source.scheduler_mode == "daily_sync" and expr not in DAILY_SYNC_CRON_PRESETS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "Fontes no Cron Diário Genérico aceitam apenas os presets de frequência: "
+                    + ", ".join(DAILY_SYNC_CRON_PRESETS)
+                ),
+            )
         source.cron_expression = expr
+    elif source.scheduler_mode == "daily_sync" and source.cron_expression not in DAILY_SYNC_CRON_PRESETS:
+        source.cron_expression = normalize_daily_sync_cron(source.cron_expression)
 
     if payload.enabled is not None:
         source.enabled = payload.enabled
-
-    if payload.scheduler_mode is not None:
-        source.scheduler_mode = payload.scheduler_mode
 
     if payload.config_json is not None:
         merged = dict(source.config_json or {})
@@ -397,16 +436,17 @@ def _is_source_due(source: DataSource, now) -> bool:
     return next_run <= now
 
 
-@cron_router.post("/tick")
-def run_due_cron_sources(
-    force: bool = Query(default=False),
-    _auth: None = Depends(_verify_cron_secret),
-    db: Session = Depends(get_db),
-):
+def _run_generic_daily_sync_chain(
+    db: Session,
+    *,
+    trigger_type: str = "cron",
+    triggered_by_user_id: str | None = None,
+    force_due: bool = False,
+    execute_inline: bool = True,
+) -> tuple[list[dict], list[dict]]:
     """
-    Endpoint acionado pelo Google Cloud Scheduler.
-    Executa sincronamente as fontes ativas cujo `next_run_at` já venceu (ou todas se `force=true`),
-    mantendo a CPU alocada no Cloud Run e permitindo que o Neon volte a scale-to-zero após terminar.
+    Executes (or enqueues) enabled `daily_sync` sources sequentially in `DataSource.id` order.
+    Sources configured as `dedicated` are always skipped so they run only on their own scheduler.
     """
     reap_stale_job_runs(db)
     now = utcnow()
@@ -417,10 +457,10 @@ def run_due_cron_sources(
     for source in sources:
         if not source.enabled:
             continue
-        if not force and source.scheduler_mode == "dedicated":
+        if source.scheduler_mode == "dedicated":
             skipped.append({"code": source.code, "reason": "dedicated_scheduler"})
             continue
-        if not force and not _is_source_due(source, now):
+        if not force_due and not _is_source_due(source, now):
             skipped.append({"code": source.code, "reason": "not_due"})
             continue
 
@@ -442,8 +482,13 @@ def run_due_cron_sources(
             skipped.append({"code": source.code, "reason": "already_active"})
             continue
 
-        run = enqueue_source_run(db, source, trigger_type="cron")
-        finished = execute_job_run(run.id, db=db) or run
+        run = enqueue_source_run(
+            db,
+            source,
+            trigger_type=trigger_type,
+            triggered_by_user_id=triggered_by_user_id,
+        )
+        finished = (execute_job_run(run.id, db=db) or run) if execute_inline else run
         executed.append(
             {
                 "code": source.code,
@@ -455,6 +500,28 @@ def run_due_cron_sources(
             }
         )
 
+    return executed, skipped
+
+
+@cron_router.post("/tick")
+def run_due_cron_sources(
+    force: bool = Query(default=False),
+    _auth: None = Depends(_verify_cron_secret),
+    db: Session = Depends(get_db),
+):
+    """
+    Endpoint acionado pelo Google Cloud Scheduler (`pastime-daily-sync`).
+    Executa sequencialmente as fontes ativas do Cron Diário Genérico cujo `next_run_at` já venceu
+    (ou todas as ativas do cron genérico se `force=true`), mantendo a CPU alocada no Cloud Run
+    e permitindo que o Neon volte a scale-to-zero após terminar.
+    """
+    now = utcnow()
+    executed, skipped = _run_generic_daily_sync_chain(
+        db,
+        trigger_type="cron",
+        force_due=force,
+        execute_inline=True,
+    )
     return {
         "checked_at": now.isoformat(),
         "executed": executed,

@@ -42,16 +42,24 @@ def test_admin_cron_validation_and_manual_trigger(client: TestClient):
     bad_cron = client.patch("/api/admin/sources/imdb", json={"cron_expression": "not-a-cron"})
     assert bad_cron.status_code == 422
 
-    # Valid cron expression -> 200 & next_run_at populated
+    # Valid daily_sync cadence preset -> 200 & next_run_at populated
     ok_cron = client.patch(
         "/api/admin/sources/imdb",
-        json={"enabled": True, "cron_expression": "15 4 * * *", "config_json": {"min_votes": 2500}},
+        json={"enabled": True, "cron_expression": "0 0 * * 0", "config_json": {"min_votes": 2500}},
     )
     assert ok_cron.status_code == 200
     body = ok_cron.json()
-    assert body["cron_expression"] == "15 4 * * *"
+    assert body["cron_expression"] == "0 0 * * 0"
     assert body["config_json"]["min_votes"] == 2500
     assert body["next_run_at"] is not None
+
+    # Valid custom UTC cron expression on dedicated source (omdb) -> 200
+    ok_dedicated = client.patch(
+        "/api/admin/sources/omdb",
+        json={"enabled": True, "cron_expression": "15 4 * * *"},
+    )
+    assert ok_dedicated.status_code == 200
+    assert ok_dedicated.json()["cron_expression"] == "15 4 * * *"
 
     # Enqueue manual job run -> 202
     run_resp = client.post("/api/admin/sources/imdb/run")

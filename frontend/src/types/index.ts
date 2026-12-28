@@ -7,6 +7,7 @@ export interface User {
   name: string | null;
   avatar_url: string | null;
   role: 'admin' | 'user';
+  timezone: string;
   is_active: boolean;
   created_at: string;
 }
@@ -187,6 +188,21 @@ export interface SchedulerOverview {
   dedicated_jobs: Record<string, CloudSchedulerJob>;
   alert_email: string;
   error: string | null;
+}
+
+export interface DailySyncTriggerResponse {
+  mode: 'gcp' | 'local';
+  job: CloudSchedulerJob | null;
+  executed: Array<{
+    code: string;
+    run_id: number;
+    status: string;
+    items_processed: number;
+    items_created: number;
+    items_updated: number;
+  }>;
+  skipped: Array<{ code: string; reason: string }>;
+  message: string;
 }
 
 export interface DataSource {

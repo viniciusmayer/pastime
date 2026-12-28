@@ -77,9 +77,17 @@ export const App: React.FC = () => {
       onLogout={handleLogout}
     >
       {safePage === 'watchlist' && <WatchListPage user={auth.user} onNavigate={setActivePage} />}
-      {safePage === 'ranking' && <RankingConfigPage onNavigate={setActivePage} />}
+      {safePage === 'ranking' && (
+        <RankingConfigPage
+          user={auth.user}
+          onUserUpdated={(updatedUser) =>
+            setAuth((prev) => (prev ? { ...prev, user: updatedUser } : prev))
+          }
+          onNavigate={setActivePage}
+        />
+      )}
       {safePage === 'admin' && auth.user.role === 'admin' && (
-        <AdminJobsPage currentUser={auth.user} />
+        <AdminJobsPage currentUser={auth.user} onNavigate={setActivePage} />
       )}
     </Layout>
   );

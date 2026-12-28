@@ -18,8 +18,13 @@ class UserOut(BaseModel):
     name: str | None = None
     avatar_url: str | None = None
     role: str
+    timezone: str = "America/Sao_Paulo"
     is_active: bool
     created_at: datetime
+
+
+class UserProfileUpdateIn(BaseModel):
+    timezone: str = Field(..., min_length=2, max_length=64)
 
 
 class AuthStatusOut(BaseModel):
@@ -227,6 +232,14 @@ class DailySyncUpdateIn(BaseModel):
     schedule: str
     time_zone: str = "UTC"
     enabled: bool = True
+
+
+class DailySyncTriggerOut(BaseModel):
+    mode: Literal["gcp", "local"] = "gcp"
+    job: CloudSchedulerJobOut | None = None
+    executed: list[dict[str, Any]] = Field(default_factory=list)
+    skipped: list[dict[str, Any]] = Field(default_factory=list)
+    message: str = ""
 
 
 class DataSourceOut(BaseModel):

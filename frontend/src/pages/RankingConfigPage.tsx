@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, CheckCircle2, RefreshCw, Save, Search, Tv } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Globe, RefreshCw, Save, Search, Tv } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   Direction,
@@ -7,8 +7,15 @@ import type {
   RecalculateResult,
   RelevanceLevel,
   StreamingProviderStat,
+  User,
 } from '../types';
 import type { PageKey } from '../components/Layout';
+import {
+  COMMON_TIMEZONES,
+  DEFAULT_TIMEZONE,
+  formatCurrentClockInTimeZone,
+  getBrowserTimeZone,
+} from '../utils/timezone';
 
 const LEVELS: { value: RelevanceLevel; label: string; badge: string }[] = [
   { value: 'off', label: 'Desativado', badge: '0x' },
@@ -175,10 +182,16 @@ const StreamingPlatformTile: React.FC<{
 };
 
 interface RankingConfigPageProps {
+  user: User;
+  onUserUpdated: (user: User) => void;
   onNavigate: (page: PageKey) => void;
 }
 
-export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate }) => {
+export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({
+  user,
+  onUserUpdated,
+  onNavigate,
+}) => {
   const [weights, setWeights] = useState<RankingWeights | null>(null);
   const [minVotes, setMinVotes] = useState(1000);
   const [myProviders, setMyProviders] = useState<string[]>([]);
@@ -186,10 +199,46 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
   const [providerQuery, setProviderQuery] = useState('');
   const [savingProviders, setSavingProviders] = useState(false);
   const [providersSavedMsg, setProvidersSavedMsg] = useState<string | null>(null);
+  const [timezone, setTimezone] = useState(user.timezone || DEFAULT_TIMEZONE);
+  const [savingTimezone, setSavingTimezone] = useState(false);
+  const [timezoneSavedMsg, setTimezoneSavedMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<RecalculateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTimezone(user.timezone || DEFAULT_TIMEZONE);
+  }, [user.timezone]);
+
+  const timezoneOptions = useMemo(() => {
+    const browserTz = getBrowserTimeZone();
+    const list = [...COMMON_TIMEZONES];
+    const ensureIncluded = (tz: string, suffix?: string) => {
+      if (tz && !list.some((item) => item.value === tz)) {
+        list.unshift({ value: tz, label: suffix ? `${tz} (${suffix})` : tz });
+      }
+    };
+    ensureIncluded(browserTz, 'navegador');
+    ensureIncluded(timezone);
+    return list;
+  }, [timezone]);
+
+  const handleSaveTimezone = async () => {
+    setSavingTimezone(true);
+    setError(null);
+    setTimezoneSavedMsg(null);
+    try {
+      const updatedUser = await api.updateUserProfile({ timezone });
+      onUserUpdated(updatedUser);
+      setTimezone(updatedUser.timezone || DEFAULT_TIMEZONE);
+      setTimezoneSavedMsg(`Fuso horário atualizado para ${updatedUser.timezone}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar fuso horário');
+    } finally {
+      setSavingTimezone(false);
+    }
+  };
 
   useEffect(() => {
     Promise.all([api.getRankingConfig(), api.getCatalogStats()])
@@ -585,6 +634,71 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
               </div>
             </>
           )}
+        </div>
+      </section>
+
+      {/* Profile Timezone Preference */}
+      <section className="rounded-2xl bg-cinema-card border border-cinema-border p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-base text-white flex items-center gap-2">
+              <Globe className="w-4 h-4 text-sky-300" />
+              Fuso Horário do Perfil
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Os agendamentos internos sempre rodam em UTC. Este fuso é usado para exibir datas,
+              históricos e horários equivalentes nas telas do sistema.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveTimezone}
+            disabled={savingTimezone}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500/20 text-sky-200 border border-sky-400/40 hover:bg-sky-500/30 font-semibold text-xs disabled:opacity-50 self-start sm:self-auto shrink-0"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingTimezone ? 'Salvando...' : 'Salvar Fuso'}
+          </button>
+        </div>
+
+        {timezoneSavedMsg && (
+          <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-4 py-2 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            {timezoneSavedMsg}
+          </div>
+        )}
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <select
+            value={timezone}
+            onChange={(e) => {
+              setTimezone(e.target.value);
+              setTimezoneSavedMsg(null);
+            }}
+            className="flex-1 max-w-md px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-white focus:outline-none focus:border-sky-400"
+          >
+            {timezoneOptions.map((tz) => (
+              <option key={tz.value} value={tz.value}>
+                {tz.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              setTimezone(getBrowserTimeZone());
+              setTimezoneSavedMsg(null);
+            }}
+            className="px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-slate-300 hover:text-white hover:border-slate-500 self-start sm:self-auto"
+          >
+            Detectar do navegador
+          </button>
+
+          <span className="text-xs text-slate-400">
+            Agora neste fuso:{' '}
+            <strong className="text-slate-200">{formatCurrentClockInTimeZone(timezone)}</strong>
+          </span>
         </div>
       </section>
     </div>

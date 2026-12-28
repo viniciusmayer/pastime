@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   BellRing,
   CheckCircle2,
   Clock,
   Cloud,
+  Globe,
   KeyRound,
   Layers,
+  Lock,
   Play,
   RefreshCw,
   Save,
@@ -24,21 +27,61 @@ import type {
   SchedulerOverview,
   User,
 } from '../types';
+import type { PageKey } from '../components/Layout';
+import {
+  DEFAULT_TIMEZONE,
+  describeUtcCronInTimeZone,
+  formatDateInTimeZone,
+  getTimeZoneOffsetLabel,
+} from '../utils/timezone';
 
-const CRON_PRESETS = [
-  { label: 'Diário 03:00 UTC (00:00 BRT)', value: '0 3 * * *' },
-  { label: 'Diário 05:00 UTC (02:00 BRT)', value: '0 5 * * *' },
-  { label: 'Diário 06:00 UTC (03:00 BRT)', value: '0 6 * * *' },
-  { label: 'Diário 06:30 UTC (03:30 BRT)', value: '30 6 * * *' },
-  { label: 'A cada 6 horas', value: '0 */6 * * *' },
-  { label: 'Semanal (Dom 04:00 UTC)', value: '0 4 * * 0' },
+const DAILY_SYNC_FREQUENCY_PRESETS: { value: string; label: string; short: string }[] = [
+  { value: '0 0 * * *', label: '1 vez ao dia', short: 'Diária' },
+  { value: '0 0 * * 0', label: '1 vez na semana', short: 'Semanal' },
+  { value: '0 0 1,15 * *', label: 'A cada 15 dias', short: 'Quinzenal' },
+  { value: '0 0 1 * *', label: '1 vez no mês', short: 'Mensal' },
+];
+
+const DAILY_SYNC_PRESET_VALUES = new Set(DAILY_SYNC_FREQUENCY_PRESETS.map((p) => p.value));
+
+const DAILY_ORCHESTRATOR_PRESETS = [
+  { label: 'Diário 03:00 UTC', value: '0 3 * * *' },
+  { label: 'Diário 04:00 UTC', value: '0 4 * * *' },
+  { label: 'Diário 05:00 UTC', value: '0 5 * * *' },
+  { label: 'Diário 06:00 UTC', value: '0 6 * * *' },
+  { label: 'A cada 12 horas (UTC)', value: '0 */12 * * *' },
+  { label: 'A cada 6 horas (UTC)', value: '0 */6 * * *' },
+];
+
+const DEDICATED_CRON_PRESETS = [
+  { label: 'A cada hora (UTC)', value: '0 * * * *' },
+  { label: 'A cada 2 horas (UTC)', value: '0 */2 * * *' },
+  { label: 'A cada 6 horas (UTC)', value: '0 */6 * * *' },
+  { label: 'Diário 03:00 UTC', value: '0 3 * * *' },
+  { label: 'Diário 06:30 UTC', value: '30 6 * * *' },
+  { label: 'Semanal (Dom 03:00 UTC)', value: '0 3 * * 0' },
   { label: 'Mensal (Dia 1, 03:00 UTC)', value: '0 3 1 * *' },
 ];
 
-const TIMEZONE_OPTIONS = [
-  { value: 'UTC', label: 'UTC' },
-  { value: 'America/Sao_Paulo', label: 'America/Sao_Paulo (BRT)' },
-];
+function normalizeDailySyncPreset(expr: string): string {
+  const cleaned = (expr || '').trim();
+  if (DAILY_SYNC_PRESET_VALUES.has(cleaned)) return cleaned;
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 5) {
+    const [, , dom, , dow] = parts;
+    if (dom === '1,15' && dow === '*') return '0 0 1,15 * *';
+    if (dom === '1' && dow === '*') return '0 0 1 * *';
+    if (dom === '*' && dow !== '*') return '0 0 * * 0';
+  }
+  return '0 0 * * *';
+}
+
+function getFrequencyLabel(expr: string): string {
+  const canonical = normalizeDailySyncPreset(expr);
+  return (
+    DAILY_SYNC_FREQUENCY_PRESETS.find((p) => p.value === canonical)?.label || '1 vez ao dia'
+  );
+}
 
 const STATUS_BADGE: Record<string, string> = {
   queued: 'bg-slate-600/30 text-slate-200 border-slate-500/40',
@@ -47,17 +90,6 @@ const STATUS_BADGE: Record<string, string> = {
   partial: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
   failed: 'bg-rose-500/20 text-rose-300 border-rose-400/40',
 };
-
-function formatDate(iso: string | null): string {
-  if (!iso) return '—';
-  return new Date(iso).toLocaleString('pt-BR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 function formatDuration(startedAt: string | null, finishedAt: string | null): string | null {
   if (!startedAt) return null;
@@ -120,14 +152,24 @@ interface SourceDraft {
   config_json: Record<string, unknown>;
 }
 
-export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) => {
+interface AdminJobsPageProps {
+  currentUser: User;
+  onNavigate?: (page: PageKey) => void;
+}
+
+export const AdminJobsPage: React.FC<AdminJobsPageProps> = ({ currentUser, onNavigate }) => {
+  const userTimeZone = currentUser.timezone || DEFAULT_TIMEZONE;
+  const formatDate = useCallback(
+    (iso: string | null | undefined) => formatDateInTimeZone(iso, userTimeZone),
+    [userTimeZone]
+  );
+
   const [sources, setSources] = useState<DataSource[]>([]);
   const [scheduler, setScheduler] = useState<SchedulerOverview | null>(null);
   const [dailyDraft, setDailyDraft] = useState<{
     schedule: string;
-    time_zone: string;
     enabled: boolean;
-  }>({ schedule: '0 6 * * *', time_zone: 'UTC', enabled: true });
+  }>({ schedule: '0 3 * * *', enabled: true });
   const [dailyDraftInitialized, setDailyDraftInitialized] = useState(false);
   const [savingDaily, setSavingDaily] = useState(false);
   const [runningDaily, setRunningDaily] = useState(false);
@@ -158,7 +200,6 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
         if (schedOverview.daily_sync_job && !dailyDraftInitialized) {
           setDailyDraft({
             schedule: schedOverview.daily_sync_job.schedule,
-            time_zone: schedOverview.daily_sync_job.time_zone || 'UTC',
             enabled: schedOverview.daily_sync_job.state === 'ENABLED',
           });
           setDailyDraftInitialized(true);
@@ -168,10 +209,14 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
         const next = { ...prev };
         srcList.forEach((s) => {
           if (!next[s.code]) {
+            const mode: SchedulerMode = s.scheduler_mode || 'daily_sync';
             next[s.code] = {
               enabled: s.enabled,
-              scheduler_mode: s.scheduler_mode || 'daily_sync',
-              cron_expression: s.cron_expression,
+              scheduler_mode: mode,
+              cron_expression:
+                mode === 'daily_sync'
+                  ? normalizeDailySyncPreset(s.cron_expression)
+                  : s.cron_expression,
               config_json: { ...(s.config_json || {}) },
             };
           }
@@ -203,13 +248,23 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
   }, [runs, loadAll]);
 
   const updateDraft = (code: string, patch: Partial<SourceDraft>) => {
-    setDrafts((prev) => ({
-      ...prev,
-      [code]: {
-        ...prev[code],
-        ...patch,
-      },
-    }));
+    setDrafts((prev) => {
+      const current = prev[code];
+      const nextMode = patch.scheduler_mode ?? current.scheduler_mode;
+      let nextCron = patch.cron_expression ?? current.cron_expression;
+      if (patch.scheduler_mode === 'daily_sync' && patch.cron_expression === undefined) {
+        nextCron = normalizeDailySyncPreset(current.cron_expression);
+      }
+      return {
+        ...prev,
+        [code]: {
+          ...current,
+          ...patch,
+          scheduler_mode: nextMode,
+          cron_expression: nextCron,
+        },
+      };
+    });
   };
 
   const handleSaveDailySync = async () => {
@@ -219,12 +274,11 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
       const updated = await api.updateDailySyncScheduler(dailyDraft);
       setDailyDraft({
         schedule: updated.schedule,
-        time_zone: updated.time_zone || 'UTC',
         enabled: updated.state === 'ENABLED',
       });
       setBanner({
         type: 'ok',
-        text: `Agendador diário "${updated.job_id}" atualizado no Google Cloud Scheduler (${updated.schedule} · ${updated.time_zone}).`,
+        text: `Agendador diário "${updated.job_id}" atualizado no Google Cloud Scheduler (${updated.schedule} UTC).`,
       });
       await loadAll();
     } catch (err) {
@@ -241,12 +295,18 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
     setRunningDaily(true);
     setBanner(null);
     try {
-      const job = await api.triggerDailySyncScheduler();
+      const res = await api.triggerDailySyncScheduler();
       setBanner({
         type: 'ok',
-        text: `Job "${job.job_id}" disparado no Google Cloud Scheduler! As fontes vencidas do cron genérico iniciarão em instantes.`,
+        text:
+          res.message ||
+          'Cron diário genérico disparado! As fontes ativas iniciarão em sequência.',
       });
-      setTimeout(() => loadAll(), 3000);
+      if (res.mode === 'gcp') {
+        setTimeout(() => loadAll(), 3000);
+      } else {
+        await loadAll();
+      }
     } catch (err) {
       setBanner({
         type: 'err',
@@ -263,12 +323,28 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
     setSavingCode(code);
     setBanner(null);
     try {
-      const updated = await api.updateDataSource(code, draft);
+      const payload = {
+        ...draft,
+        cron_expression:
+          draft.scheduler_mode === 'daily_sync'
+            ? normalizeDailySyncPreset(draft.cron_expression)
+            : draft.cron_expression.trim(),
+      };
+      const updated = await api.updateDataSource(code, payload);
       setSources((prev) => prev.map((s) => (s.code === code ? updated : s)));
+      setDrafts((prev) => ({
+        ...prev,
+        [code]: {
+          enabled: updated.enabled,
+          scheduler_mode: updated.scheduler_mode || 'daily_sync',
+          cron_expression: updated.cron_expression,
+          config_json: { ...(updated.config_json || {}) },
+        },
+      }));
       const modeText =
         updated.scheduler_mode === 'dedicated'
-          ? `sincronizado com job dedicado "pastime-${updated.code}" no Google Cloud Scheduler.`
-          : 'configurado no cron diário genérico.';
+          ? `sincronizado com job dedicado "pastime-${updated.code}" (UTC) no Google Cloud Scheduler.`
+          : `configurado no cron diário genérico (${getFrequencyLabel(updated.cron_expression)}).`;
       setBanner({
         type: 'ok',
         text: `Fonte "${updated.name}" salva com sucesso — ${modeText}`,
@@ -360,6 +436,357 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
   const dailyJob = scheduler?.daily_sync_job || null;
   const gcpJobCount = scheduler?.total_jobs ?? 0;
   const freeTierLimit = scheduler?.free_tier_limit ?? 3;
+  const dailyEquivalentLabel = describeUtcCronInTimeZone(dailyDraft.schedule, userTimeZone);
+
+  const genericSources = sources.filter((s) => (s.scheduler_mode || 'daily_sync') === 'daily_sync');
+  const dedicatedSources = sources.filter((s) => s.scheduler_mode === 'dedicated');
+  const activeGenericSources = genericSources.filter((s) => s.enabled);
+
+  const renderSourceCard = (src: DataSource, orderInChain?: number) => {
+    const draft = drafts[src.code] || {
+      enabled: src.enabled,
+      scheduler_mode: src.scheduler_mode || 'daily_sync',
+      cron_expression: src.cron_expression,
+      config_json: src.config_json,
+    };
+    const isSavedGeneric = (src.scheduler_mode || 'daily_sync') === 'daily_sync';
+    const isDraftGeneric = draft.scheduler_mode === 'daily_sync';
+    const numericKeys = Object.entries(draft.config_json || {}).filter(
+      ([, val]) => typeof val === 'number'
+    );
+    const dedicatedJob = scheduler?.dedicated_jobs?.[src.code] || null;
+    const willExceedFreeTier =
+      scheduler?.configured &&
+      draft.scheduler_mode === 'dedicated' &&
+      src.scheduler_mode !== 'dedicated' &&
+      gcpJobCount >= freeTierLimit;
+    const dedicatedEquivalent = !isDraftGeneric
+      ? describeUtcCronInTimeZone(draft.cron_expression, userTimeZone)
+      : null;
+
+    return (
+      <div
+        key={src.code}
+        className={`relative rounded-2xl bg-cinema-card border p-5 space-y-4 transition ${
+          isSavedGeneric && !src.enabled
+            ? 'border-cinema-border/70 opacity-80'
+            : isSavedGeneric
+              ? 'border-indigo-400/25'
+              : 'border-cinema-border'
+        }`}
+      >
+        {/* Horizontal tree connector for sources under the Generic Daily Cron */}
+        {isSavedGeneric && (
+          <>
+            <span
+              aria-hidden="true"
+              className="hidden sm:block absolute -left-6 top-8 w-6 h-0.5 bg-indigo-400/40"
+            />
+            <span
+              aria-hidden="true"
+              className={`hidden sm:block absolute -left-[29px] top-[27px] w-2.5 h-2.5 rounded-full border-2 border-cinema-bg ${
+                src.enabled ? 'bg-indigo-400' : 'bg-slate-600'
+              }`}
+            />
+          </>
+        )}
+
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2">
+              {orderInChain !== undefined && (
+                <span
+                  className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                    src.enabled
+                      ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                  title="Ordem de execução no encadeamento do Cron Diário Genérico"
+                >
+                  #{orderInChain}
+                </span>
+              )}
+              <h3 className="text-lg font-bold text-white">{src.name}</h3>
+              <span className="font-mono text-xs px-2 py-0.5 rounded bg-cinema-elevated text-slate-300 border border-cinema-border">
+                {src.code}
+              </span>
+              {src.api_key_configured ? (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  <KeyRound className="w-3 h-3" /> Credencial pronta
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  <AlertTriangle className="w-3 h-3" /> Falta API key no .env
+                </span>
+              )}
+              {src.last_status && (
+                <span
+                  className={`text-[11px] px-2 py-0.5 rounded-full border font-medium uppercase ${
+                    STATUS_BADGE[src.last_status] || STATUS_BADGE.queued
+                  }`}
+                >
+                  {src.last_status}
+                </span>
+              )}
+              {src.scheduler_mode === 'dedicated' ? (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-200 border border-indigo-400/35 font-medium">
+                  <Cloud className="w-3 h-3" /> Scheduler próprio (pastime-{src.code})
+                </span>
+              ) : src.enabled ? (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-200 border border-indigo-400/30 font-medium">
+                  <Layers className="w-3 h-3" /> {getFrequencyLabel(src.cron_expression)}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-400 border border-slate-700 font-medium">
+                  Inativa no encadeamento
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">{src.description}</p>
+          </div>
+
+          {/* Enable toggle + Save + Run now */}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border cursor-pointer text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                onChange={(e) => updateDraft(src.code, { enabled: e.target.checked })}
+                className="accent-amber-400 w-4 h-4"
+              />
+              <span>Agendamento ativo</span>
+            </label>
+
+            <button
+              onClick={() => handleSaveSource(src.code)}
+              disabled={savingCode === src.code}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 font-semibold text-xs hover:bg-amber-300 disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingCode === src.code ? 'Salvando...' : 'Salvar Cron'}
+            </button>
+
+            <button
+              onClick={() => handleTriggerNow(src.code)}
+              disabled={triggeringCode === src.code || !src.api_key_configured}
+              title={
+                !src.api_key_configured
+                  ? 'Configure a chave de API desta fonte no .env primeiro'
+                  : 'Disparar extração imediatamente'
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold text-xs hover:bg-emerald-500/30 disabled:opacity-40"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {triggeringCode === src.code ? 'Executando...' : 'Executar agora'}
+            </button>
+          </div>
+        </div>
+
+        {/* Scheduler Mode + Frequency/Cron + Numeric Params */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-3 border-t border-cinema-border">
+          <div className="lg:col-span-7 space-y-3">
+            {/* Scheduler Mode Selector */}
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold text-slate-300 block">
+                Modo de Agendamento
+              </span>
+              <div className="inline-flex rounded-xl bg-cinema-elevated p-1 border border-cinema-border">
+                <button
+                  type="button"
+                  onClick={() => updateDraft(src.code, { scheduler_mode: 'daily_sync' })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                    isDraftGeneric
+                      ? 'bg-amber-400 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Cron diário (Genérico)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateDraft(src.code, { scheduler_mode: 'dedicated' })}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                    !isDraftGeneric
+                      ? 'bg-indigo-500 text-white font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Scheduler próprio (GCP)
+                </button>
+              </div>
+              {willExceedFreeTier && (
+                <div className="text-[11px] text-amber-300 flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Atenção: você já possui {gcpJobCount}/{freeTierLimit} jobs gratuitos no Cloud
+                  Scheduler; um novo job dedicado pode exceder a camada gratuita (US$ 0,10/mês).
+                </div>
+              )}
+              {draft.scheduler_mode !== (src.scheduler_mode || 'daily_sync') && (
+                <div className="text-[11px] text-sky-300">
+                  Clique em <strong>Salvar Cron</strong> para mover esta fonte para{' '}
+                  {isDraftGeneric ? 'o Cron Diário Genérico' : 'Schedulers Independentes'}.
+                </div>
+              )}
+            </div>
+
+            {isDraftGeneric ? (
+              /* Generic Daily Sync: Frequency Preset + Read-only Cron */
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-400" />
+                  Frequência no Cron Diário Genérico
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex flex-wrap rounded-xl bg-cinema-elevated p-1 border border-cinema-border gap-1">
+                    {DAILY_SYNC_FREQUENCY_PRESETS.map((preset) => {
+                      const active =
+                        normalizeDailySyncPreset(draft.cron_expression) === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => updateDraft(src.code, { cron_expression: preset.value })}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                            active
+                              ? 'bg-indigo-500 text-white font-semibold shadow'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/70 border border-cinema-border/80 text-slate-400"
+                    title="Expressão UTC controlada automaticamente pela frequência selecionada"
+                  >
+                    <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                    <input
+                      type="text"
+                      readOnly
+                      value={normalizeDailySyncPreset(draft.cron_expression)}
+                      aria-label={`Expressão cron somente leitura de ${src.name}`}
+                      className="w-24 bg-transparent font-mono text-xs text-slate-300 focus:outline-none cursor-default"
+                    />
+                    <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                      UTC
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-400">
+                  O horário exato de disparo é controlado pelo{' '}
+                  <strong className="text-slate-300">Cron Diário Genérico</strong> acima; a
+                  aplicação encadeia esta fonte automaticamente conforme a frequência escolhida.
+                </p>
+
+                <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>
+                    Última execução:{' '}
+                    <strong className="text-slate-200">{formatDate(src.last_run_at)}</strong>
+                  </span>
+                  <span>
+                    Próxima elegibilidade:{' '}
+                    <strong className="text-slate-200">{formatDate(src.next_run_at)}</strong>
+                  </span>
+                </div>
+              </div>
+            ) : (
+              /* Dedicated Scheduler: Editable UTC Cron + Presets + Local TZ Preview */
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-indigo-300" />
+                  Expressão Cron (UTC)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={draft.cron_expression}
+                    onChange={(e) => updateDraft(src.code, { cron_expression: e.target.value })}
+                    className="w-36 px-3 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border font-mono text-sm text-white focus:outline-none focus:border-indigo-400"
+                  />
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        updateDraft(src.code, { cron_expression: e.target.value });
+                      }
+                    }}
+                    className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-slate-300"
+                  >
+                    <option value="">Escolher preset (UTC)...</option>
+                    {DEDICATED_CRON_PRESETS.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label} ({p.value})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {dedicatedEquivalent && (
+                  <div className="text-[11px] text-sky-300 flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 shrink-0" />
+                    <span>Equivalente no seu fuso: {dedicatedEquivalent}</span>
+                  </div>
+                )}
+
+                <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>
+                    Última execução:{' '}
+                    <strong className="text-slate-200">{formatDate(src.last_run_at)}</strong>
+                  </span>
+                  <span>
+                    Próxima execução:{' '}
+                    <strong className="text-indigo-200">
+                      {formatDate(
+                        dedicatedJob?.schedule_time && src.scheduler_mode === 'dedicated'
+                          ? dedicatedJob.schedule_time
+                          : src.next_run_at
+                      )}
+                    </strong>
+                  </span>
+                </div>
+                {dedicatedJob && src.scheduler_mode === 'dedicated' && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                    {renderGcpJobStatusBadge(dedicatedJob)}
+                    {renderGcpLastResultBadge(dedicatedJob)}
+                    <span className="text-slate-400">
+                      Último disparo GCP: {formatDate(dedicatedJob.last_attempt_time)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Config JSON numeric parameters */}
+          <div className="lg:col-span-5 flex flex-wrap gap-3 items-start">
+            {numericKeys.map(([paramKey, paramVal]) => (
+              <div key={paramKey} className="space-y-1">
+                <label className="block text-[11px] font-mono text-slate-400">{paramKey}</label>
+                <input
+                  type="number"
+                  value={Number(paramVal)}
+                  onChange={(e) =>
+                    updateDraft(src.code, {
+                      config_json: {
+                        ...draft.config_json,
+                        [paramKey]: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-28 px-2.5 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-sm text-white font-mono"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-8">
@@ -370,16 +797,30 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
           </div>
           <h1 className="text-2xl font-bold text-white">Fontes de Dados &amp; Cronjobs</h1>
           <p className="text-sm text-slate-400 mt-1">
-            Gerencie o agendador diário do Google Cloud Scheduler, escolha quais fontes rodam no
-            cron genérico ou em scheduler próprio e acompanhe as execuções.
+            Todos os agendamentos rodam em <strong className="text-slate-200">UTC</strong>. As
+            fontes encadeadas abaixo do Cron Diário Genérico são executadas em sequência pela
+            aplicação.
           </p>
         </div>
-        <button
-          onClick={loadAll}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-cinema-card border border-cinema-border text-sm text-slate-200 hover:border-amber-400/50 self-start sm:self-auto"
-        >
-          <RefreshCw className="w-4 h-4" /> Atualizar status
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => onNavigate?.('ranking')}
+            title="Alterar fuso horário de exibição em Meus Critérios"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/10 border border-sky-400/30 text-xs text-sky-200 hover:bg-sky-500/20 transition"
+          >
+            <Globe className="w-3.5 h-3.5 text-sky-300" />
+            <span>Exibindo em {getTimeZoneOffsetLabel(userTimeZone)}</span>
+          </button>
+
+          <button
+            onClick={loadAll}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-cinema-card border border-cinema-border text-sm text-slate-200 hover:border-amber-400/50"
+          >
+            <RefreshCw className="w-4 h-4" /> Atualizar status
+          </button>
+        </div>
       </div>
 
       {banner && (
@@ -399,398 +840,264 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
         </div>
       )}
 
-      {/* Google Cloud Scheduler — Global Daily Sync + Monitoring Card */}
-      <section className="rounded-2xl bg-cinema-card border border-indigo-400/30 p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Cloud className="w-5 h-5 text-indigo-300" />
-              <h2 className="text-lg font-bold text-white">
-                Cron Diário Genérico (Google Cloud Scheduler)
-              </h2>
-              {dailyJob && (
-                <span className="font-mono text-xs px-2 py-0.5 rounded bg-cinema-elevated text-indigo-200 border border-indigo-400/30">
-                  {dailyJob.job_id}
+      {/* BLOCO 1: Cron Diário Genérico (Orquestrador) + Fontes Encadeadas (Árvore Indentada) */}
+      <section className="space-y-0">
+        <div className="rounded-2xl bg-cinema-card border border-indigo-400/40 p-5 space-y-4 shadow-lg shadow-indigo-950/20">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Cloud className="w-5 h-5 text-indigo-300" />
+                <h2 className="text-lg font-bold text-white">
+                  Cron Diário Genérico{' '}
+                  <span className="text-indigo-300 font-medium text-sm">
+                    ({scheduler?.configured ? 'Google Cloud Scheduler · UTC' : 'Modo Local'})
+                  </span>
+                </h2>
+                {dailyJob && (
+                  <span className="font-mono text-xs px-2 py-0.5 rounded bg-cinema-elevated text-indigo-200 border border-indigo-400/30">
+                    {dailyJob.job_id}
+                  </span>
+                )}
+                {dailyJob && renderGcpJobStatusBadge(dailyJob)}
+                {dailyJob && renderGcpLastResultBadge(dailyJob)}
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
+                Orquestrador principal em <strong className="text-slate-200">UTC</strong>: acorda a
+                aplicação no horário configurado e executa sequencialmente todas as fontes ativas
+                vinculadas abaixo cuja frequência estiver vencida.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {scheduler?.configured && (
+                <span
+                  className={`text-xs px-2.5 py-1.5 rounded-xl border font-medium ${
+                    gcpJobCount > freeTierLimit
+                      ? 'bg-rose-500/15 text-rose-200 border-rose-500/40'
+                      : gcpJobCount === freeTierLimit
+                        ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
+                        : 'bg-cinema-elevated text-slate-200 border-cinema-border'
+                  }`}
+                  title="O Google Cloud Scheduler oferece 3 jobs gratuitos por mês"
+                >
+                  Jobs no GCP: <strong>{gcpJobCount}</strong> / {freeTierLimit} gratuitos
                 </span>
               )}
-              {dailyJob && renderGcpJobStatusBadge(dailyJob)}
-              {dailyJob && renderGcpLastResultBadge(dailyJob)}
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
-              Acorda o Cloud Run no horário abaixo e executa sequencialmente todas as fontes ativas
-              configuradas como <strong className="text-slate-200">Cron diário (Genérico)</strong>{' '}
-              que estiverem vencidas. Fontes em <strong className="text-slate-200">Scheduler próprio</strong>{' '}
-              possuem um job independente no GCP.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {scheduler?.configured && (
-              <span
-                className={`text-xs px-2.5 py-1.5 rounded-xl border font-medium ${
-                  gcpJobCount > freeTierLimit
-                    ? 'bg-rose-500/15 text-rose-200 border-rose-500/40'
-                    : gcpJobCount === freeTierLimit
-                      ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
-                      : 'bg-cinema-elevated text-slate-200 border-cinema-border'
-                }`}
-                title="O Google Cloud Scheduler oferece 3 jobs gratuitos por mês"
-              >
-                Jobs no GCP: <strong>{gcpJobCount}</strong> / {freeTierLimit} gratuitos
-              </span>
-            )}
-            {scheduler?.alert_email && (
-              <span
-                className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-xl bg-emerald-500/10 text-emerald-200 border border-emerald-500/30"
-                title="Google Cloud Monitoring envia e-mail automático em caso de erro ou timeout de job"
-              >
-                <BellRing className="w-3.5 h-3.5 text-emerald-400" />
-                Alertas: {scheduler.alert_email}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {scheduler?.error && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
-            {scheduler.error}
-          </div>
-        )}
-
-        {!scheduler?.configured ? (
-          <div className="text-xs text-slate-400 bg-cinema-elevated/60 border border-cinema-border rounded-xl p-3">
-            Integração direta com o Google Cloud Scheduler desativada neste ambiente (defina{' '}
-            <code className="font-mono text-slate-200">GCP_PROJECT_ID</code> para gerenciar os jobs
-            do Cloud Scheduler diretamente por aqui).
-          </div>
-        ) : (
-          <div className="pt-3 border-t border-cinema-border flex flex-col xl:flex-row xl:items-end justify-between gap-4">
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-indigo-300" />
-                  Expressão Cron
-                </label>
-                <input
-                  type="text"
-                  value={dailyDraft.schedule}
-                  onChange={(e) =>
-                    setDailyDraft((prev) => ({ ...prev, schedule: e.target.value }))
-                  }
-                  className="w-36 px-3 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border font-mono text-sm text-white focus:outline-none focus:border-indigo-400"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300 block">Fuso horário</label>
-                <select
-                  value={dailyDraft.time_zone}
-                  onChange={(e) =>
-                    setDailyDraft((prev) => ({ ...prev, time_zone: e.target.value }))
-                  }
-                  className="px-3 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-slate-200"
+              {scheduler?.alert_email && (
+                <span
+                  className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-xl bg-emerald-500/10 text-emerald-200 border border-emerald-500/30"
+                  title="Google Cloud Monitoring envia e-mail automático em caso de erro ou timeout de job"
                 >
-                  {TIMEZONE_OPTIONS.map((tz) => (
-                    <option key={tz.value} value={tz.value}>
-                      {tz.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <BellRing className="w-3.5 h-3.5 text-emerald-400" />
+                  Alertas: {scheduler.alert_email}
+                </span>
+              )}
+            </div>
+          </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300 block">Preset</label>
-                <select
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      setDailyDraft((prev) => ({ ...prev, schedule: e.target.value }));
+          {/* Pipeline Chaining Summary Strip */}
+          <div className="rounded-xl bg-cinema-elevated/70 border border-indigo-400/20 px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-indigo-200 font-semibold mr-1">
+              <Layers className="w-3.5 h-3.5 text-indigo-300" />
+              Encadeamento ({activeGenericSources.length} ativa(s) de {genericSources.length}):
+            </span>
+            {genericSources.length === 0 ? (
+              <span className="text-slate-400">Nenhuma fonte vinculada ao cron genérico.</span>
+            ) : (
+              genericSources.map((src, idx) => (
+                <React.Fragment key={src.code}>
+                  {idx > 0 && <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-medium ${
+                      src.enabled
+                        ? 'bg-indigo-500/15 text-indigo-100 border-indigo-400/35'
+                        : 'bg-slate-800/70 text-slate-400 border-slate-700 line-through'
+                    }`}
+                    title={
+                      src.enabled
+                        ? `${src.name} — ${getFrequencyLabel(src.cron_expression)}`
+                        : `${src.name} — inativa (será ignorada no encadeamento)`
                     }
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-slate-300"
-                >
-                  <option value="">Escolher horário...</option>
-                  {CRON_PRESETS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label} ({p.value})
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  >
+                    <span className="font-mono text-[10px] opacity-75">#{idx + 1}</span>
+                    {src.code.toUpperCase()}
+                  </span>
+                </React.Fragment>
+              ))
+            )}
+          </div>
 
-              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border cursor-pointer text-xs font-medium">
-                <input
-                  type="checkbox"
-                  checked={dailyDraft.enabled}
-                  onChange={(e) =>
-                    setDailyDraft((prev) => ({ ...prev, enabled: e.target.checked }))
-                  }
-                  className="accent-indigo-400 w-4 h-4"
-                />
-                <span>Ativo no GCP</span>
-              </label>
+          {scheduler?.error && (
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200">
+              {scheduler.error}
             </div>
+          )}
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleSaveDailySync}
-                disabled={savingDaily}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-500 text-white font-semibold text-xs hover:bg-indigo-400 disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingDaily ? 'Salvando no GCP...' : 'Salvar Cron Diário'}
-              </button>
+          {!scheduler?.configured ? (
+            <div className="pt-3 border-t border-cinema-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-slate-400">
+                Ambiente local (sem <code className="font-mono text-slate-200">GCP_PROJECT_ID</code>
+                ): ative abaixo as fontes que deseja executar e clique em{' '}
+                <strong className="text-slate-200">Disparar cron genérico agora</strong> para
+                executar o encadeamento manualmente.
+              </div>
               <button
                 type="button"
                 onClick={handleTriggerDailySync}
-                disabled={runningDaily || !dailyJob}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold text-xs hover:bg-emerald-500/30 disabled:opacity-40"
+                disabled={runningDaily || activeGenericSources.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold text-xs hover:bg-emerald-500/30 disabled:opacity-40 shrink-0 self-start sm:self-auto"
               >
                 <Play className="w-3.5 h-3.5" />
-                {runningDaily ? 'Disparando...' : 'Disparar agora'}
+                {runningDaily ? 'Executando encadeamento...' : 'Disparar cron genérico agora'}
               </button>
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="pt-3 border-t border-cinema-border space-y-3">
+              <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-indigo-300" />
+                      Expressão Cron (UTC)
+                    </label>
+                    <input
+                      type="text"
+                      value={dailyDraft.schedule}
+                      onChange={(e) =>
+                        setDailyDraft((prev) => ({ ...prev, schedule: e.target.value }))
+                      }
+                      className="w-36 px-3 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border font-mono text-sm text-white focus:outline-none focus:border-indigo-400"
+                    />
+                  </div>
 
-        {dailyJob && (
-          <div className="text-xs text-slate-400 flex flex-wrap gap-x-6 gap-y-1 pt-2 border-t border-cinema-border/60">
-            <span>
-              Última execução (GCP):{' '}
-              <strong className="text-slate-200">{formatDate(dailyJob.last_attempt_time)}</strong>
-            </span>
-            <span>
-              Próxima execução (GCP):{' '}
-              <strong className="text-indigo-200">{formatDate(dailyJob.schedule_time)}</strong>
-            </span>
-            <span>
-              Timeout: <strong className="text-slate-300">{dailyJob.attempt_deadline || '900s'}</strong>
-            </span>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-300 block">
+                      Preset (UTC)
+                    </label>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          setDailyDraft((prev) => ({ ...prev, schedule: e.target.value }));
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-slate-300"
+                    >
+                      <option value="">Escolher horário UTC...</option>
+                      {DAILY_ORCHESTRATOR_PRESETS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label} ({p.value})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border cursor-pointer text-xs font-medium">
+                    <input
+                      type="checkbox"
+                      checked={dailyDraft.enabled}
+                      onChange={(e) =>
+                        setDailyDraft((prev) => ({ ...prev, enabled: e.target.checked }))
+                      }
+                      className="accent-indigo-400 w-4 h-4"
+                    />
+                    <span>Ativo no GCP</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleSaveDailySync}
+                    disabled={savingDaily}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-500 text-white font-semibold text-xs hover:bg-indigo-400 disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingDaily ? 'Salvando no GCP...' : 'Salvar Cron Diário'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTriggerDailySync}
+                    disabled={runningDaily || !dailyJob}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold text-xs hover:bg-emerald-500/30 disabled:opacity-40"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {runningDaily ? 'Disparando...' : 'Disparar agora'}
+                  </button>
+                </div>
+              </div>
+
+              {dailyEquivalentLabel && (
+                <div className="text-xs text-sky-300 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>Equivalente no seu fuso: {dailyEquivalentLabel}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {dailyJob && (
+            <div className="text-xs text-slate-400 flex flex-wrap gap-x-6 gap-y-1 pt-2 border-t border-cinema-border/60">
+              <span>
+                Última execução (GCP):{' '}
+                <strong className="text-slate-200">{formatDate(dailyJob.last_attempt_time)}</strong>
+              </span>
+              <span>
+                Próxima execução (GCP):{' '}
+                <strong className="text-indigo-200">{formatDate(dailyJob.schedule_time)}</strong>
+              </span>
+              <span>
+                Timeout:{' '}
+                <strong className="text-slate-300">{dailyJob.attempt_deadline || '900s'}</strong>
+              </span>
+              <span>
+                Fuso no GCP: <strong className="text-slate-300">{dailyJob.time_zone}</strong>
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Indented Tree of Generic Daily Sync Child Sources */}
+        {genericSources.length > 0 && (
+          <div className="relative ml-2 sm:ml-7 pl-3 sm:pl-6 border-l-2 border-indigo-400/35 pt-4 space-y-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300/90 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5" />
+              Fontes executadas pelo Cron Diário Genérico ({genericSources.length})
+            </div>
+            {genericSources.map((src, idx) => renderSourceCard(src, idx + 1))}
           </div>
         )}
       </section>
 
-      {/* Sources Grid */}
-      <section className="space-y-4">
-        {sources.map((src) => {
-          const draft = drafts[src.code] || {
-            enabled: src.enabled,
-            scheduler_mode: src.scheduler_mode || 'daily_sync',
-            cron_expression: src.cron_expression,
-            config_json: src.config_json,
-          };
-          const numericKeys = Object.entries(draft.config_json || {}).filter(
-            ([, val]) => typeof val === 'number'
-          );
-          const dedicatedJob = scheduler?.dedicated_jobs?.[src.code] || null;
-          const willExceedFreeTier =
-            scheduler?.configured &&
-            draft.scheduler_mode === 'dedicated' &&
-            src.scheduler_mode !== 'dedicated' &&
-            gcpJobCount >= freeTierLimit;
+      {/* BLOCO 2: Schedulers Independentes (Root Level — No Indentation) */}
+      <section className="space-y-4 pt-2 border-t border-cinema-border/60">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              <Cloud className="w-5 h-5 text-amber-400" />
+              Schedulers Independentes
+              <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-cinema-elevated border border-cinema-border text-slate-300">
+                {dedicatedSources.length}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Fontes com job próprio no Google Cloud Scheduler (em UTC), executadas fora do
+              encadeamento do Cron Diário Genérico.
+            </p>
+          </div>
+        </div>
 
-          return (
-            <div
-              key={src.code}
-              className="rounded-2xl bg-cinema-card border border-cinema-border p-5 space-y-4"
-            >
-              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                <div className="space-y-1.5 max-w-2xl">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-lg font-bold text-white">{src.name}</h2>
-                    <span className="font-mono text-xs px-2 py-0.5 rounded bg-cinema-elevated text-slate-300 border border-cinema-border">
-                      {src.code}
-                    </span>
-                    {src.api_key_configured ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        <KeyRound className="w-3 h-3" /> Credencial pronta
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                        <AlertTriangle className="w-3 h-3" /> Falta API key no .env
-                      </span>
-                    )}
-                    {src.last_status && (
-                      <span
-                        className={`text-[11px] px-2 py-0.5 rounded-full border font-medium uppercase ${
-                          STATUS_BADGE[src.last_status] || STATUS_BADGE.queued
-                        }`}
-                      >
-                        {src.last_status}
-                      </span>
-                    )}
-                    {src.scheduler_mode === 'dedicated' ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-200 border border-indigo-400/35 font-medium">
-                        <Cloud className="w-3 h-3" /> Scheduler próprio (pastime-{src.code})
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-slate-700/40 text-slate-300 border border-slate-600/40 font-medium">
-                        <Layers className="w-3 h-3" /> Cron diário genérico
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">{src.description}</p>
-                </div>
-
-                {/* Enable toggle + Save + Run now */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border cursor-pointer text-xs font-medium">
-                    <input
-                      type="checkbox"
-                      checked={draft.enabled}
-                      onChange={(e) => updateDraft(src.code, { enabled: e.target.checked })}
-                      className="accent-amber-400 w-4 h-4"
-                    />
-                    <span>Agendamento ativo</span>
-                  </label>
-
-                  <button
-                    onClick={() => handleSaveSource(src.code)}
-                    disabled={savingCode === src.code}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 font-semibold text-xs hover:bg-amber-300 disabled:opacity-50"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    {savingCode === src.code ? 'Salvando...' : 'Salvar Cron'}
-                  </button>
-
-                  <button
-                    onClick={() => handleTriggerNow(src.code)}
-                    disabled={triggeringCode === src.code || !src.api_key_configured}
-                    title={
-                      !src.api_key_configured
-                        ? 'Configure a chave de API desta fonte no .env primeiro'
-                        : 'Disparar extração imediatamente'
-                    }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold text-xs hover:bg-emerald-500/30 disabled:opacity-40"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    {triggeringCode === src.code ? 'Executando...' : 'Executar agora'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Scheduler Mode + Cron + Numeric Params */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-3 border-t border-cinema-border">
-                <div className="lg:col-span-6 space-y-3">
-                  {/* Scheduler Mode Selector */}
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-semibold text-slate-300 block">
-                      Modo de Agendamento
-                    </span>
-                    <div className="inline-flex rounded-xl bg-cinema-elevated p-1 border border-cinema-border">
-                      <button
-                        type="button"
-                        onClick={() => updateDraft(src.code, { scheduler_mode: 'daily_sync' })}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                          draft.scheduler_mode === 'daily_sync'
-                            ? 'bg-amber-400 text-slate-950 font-bold'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        Cron diário (Genérico)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateDraft(src.code, { scheduler_mode: 'dedicated' })}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                          draft.scheduler_mode === 'dedicated'
-                            ? 'bg-indigo-500 text-white font-bold'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        Scheduler próprio (GCP)
-                      </button>
-                    </div>
-                    {willExceedFreeTier && (
-                      <div className="text-[11px] text-amber-300 flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        Atenção: você já possui {gcpJobCount}/{freeTierLimit} jobs gratuitos no Cloud
-                        Scheduler; um novo job dedicado pode exceder a camada gratuita (US$ 0,10/mês).
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Cron Expression */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-amber-400" />
-                      Expressão Cron (UTC)
-                    </label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={draft.cron_expression}
-                        onChange={(e) => updateDraft(src.code, { cron_expression: e.target.value })}
-                        className="w-40 px-3 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border font-mono text-sm text-white focus:outline-none focus:border-amber-400"
-                      />
-                      <select
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            updateDraft(src.code, { cron_expression: e.target.value });
-                          }
-                        }}
-                        className="flex-1 px-2.5 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-xs text-slate-300"
-                      >
-                        <option value="">Escolher preset de frequência...</option>
-                        {CRON_PRESETS.map((p) => (
-                          <option key={p.value} value={p.value}>
-                            {p.label} ({p.value})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-4 gap-y-1">
-                      <span>Última execução: {formatDate(src.last_run_at)}</span>
-                      <span>
-                        Próxima:{' '}
-                        {formatDate(
-                          dedicatedJob?.schedule_time && src.scheduler_mode === 'dedicated'
-                            ? dedicatedJob.schedule_time
-                            : src.next_run_at
-                        )}
-                      </span>
-                    </div>
-                    {dedicatedJob && src.scheduler_mode === 'dedicated' && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
-                        {renderGcpJobStatusBadge(dedicatedJob)}
-                        {renderGcpLastResultBadge(dedicatedJob)}
-                        <span className="text-slate-400">
-                          Último disparo GCP: {formatDate(dedicatedJob.last_attempt_time)}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Config JSON numeric parameters */}
-                <div className="lg:col-span-6 flex flex-wrap gap-3 items-start">
-                  {numericKeys.map(([paramKey, paramVal]) => (
-                    <div key={paramKey} className="space-y-1">
-                      <label className="block text-[11px] font-mono text-slate-400">
-                        {paramKey}
-                      </label>
-                      <input
-                        type="number"
-                        value={Number(paramVal)}
-                        onChange={(e) =>
-                          updateDraft(src.code, {
-                            config_json: {
-                              ...draft.config_json,
-                              [paramKey]: Number(e.target.value),
-                            },
-                          })
-                        }
-                        className="w-28 px-2.5 py-1.5 rounded-xl bg-cinema-elevated border border-cinema-border text-sm text-white font-mono"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          );
-        })}
+        {dedicatedSources.length === 0 ? (
+          <div className="rounded-2xl bg-cinema-card/60 border border-dashed border-cinema-border p-5 text-xs text-slate-400">
+            Nenhuma fonte configurada com scheduler próprio no momento. Para destacar uma fonte,
+            altere o <strong>Modo de Agendamento</strong> dela para{' '}
+            <strong>Scheduler próprio (GCP)</strong> e salve.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {dedicatedSources.map((src) => renderSourceCard(src))}
+          </div>
+        )}
       </section>
 
       {/* Execution History */}
@@ -800,7 +1107,9 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
             <Terminal className="w-4 h-4 text-amber-400" />
             <h2 className="font-semibold text-base text-white">Histórico de Execuções</h2>
           </div>
-          <span className="text-xs text-slate-400">Últimas {runs.length} execuções</span>
+          <span className="text-xs text-slate-400">
+            Últimas {runs.length} execuções · {userTimeZone}
+          </span>
         </div>
 
         {runs.length === 0 ? (
@@ -913,7 +1222,9 @@ export const AdminJobsPage: React.FC<{ currentUser: User }> = ({ currentUser }) 
                     <span className="text-xs text-slate-400">(você)</span>
                   )}
                 </div>
-                <div className="text-xs text-slate-400">{u.email}</div>
+                <div className="text-xs text-slate-400">
+                  {u.email} · <span className="text-slate-500">{u.timezone || DEFAULT_TIMEZONE}</span>
+                </div>
               </div>
               <div className="flex items-center gap-3">
                 <span

@@ -11,6 +11,31 @@ from app.models import DataSource, User, UserRankingConfig
 from app.schemas import RankingWeights
 
 
+DAILY_SYNC_CRON_PRESETS: tuple[str, ...] = (
+    "0 0 * * *",      # 1 vez ao dia
+    "0 0 * * 0",      # 1 vez na semana
+    "0 0 1,15 * *",   # A cada 15 dias
+    "0 0 1 * *",      # 1 vez no mês
+)
+
+
+def normalize_daily_sync_cron(expr: str | None) -> str:
+    """Maps any cron expression to one of the 4 canonical UTC cadence presets for daily_sync."""
+    cleaned = (expr or "").strip()
+    if cleaned in DAILY_SYNC_CRON_PRESETS:
+        return cleaned
+    parts = cleaned.split()
+    if len(parts) == 5:
+        _min, _hr, dom, _mon, dow = parts
+        if dom == "1,15" and dow == "*":
+            return "0 0 1,15 * *"
+        if dom == "1" and dow == "*":
+            return "0 0 1 * *"
+        if dom == "*" and dow != "*":
+            return "0 0 * * 0"
+    return "0 0 * * *"
+
+
 DEFAULT_DATA_SOURCES = [
     {
         "code": "imdb",
@@ -21,7 +46,7 @@ DEFAULT_DATA_SOURCES = [
         ),
         "provides_ratings": ["imdb_rating"],
         "enabled": True,
-        "cron_expression": "0 3 * * *",
+        "cron_expression": "0 0 * * *",
         "config_json": {
             "min_votes": 5000,
             "title_types": ["movie", "tvSeries", "tvMiniSeries", "tvMovie"],
@@ -37,7 +62,7 @@ DEFAULT_DATA_SOURCES = [
         ),
         "provides_ratings": ["tmdb_rating"],
         "enabled": True,
-        "cron_expression": "30 4 * * *",
+        "cron_expression": "0 0 * * *",
         "config_json": {
             "batch_limit": 500,
             "refresh_after_days": 30,
@@ -54,7 +79,7 @@ DEFAULT_DATA_SOURCES = [
         ),
         "provides_ratings": ["rt_critics", "rt_audience", "metacritic", "letterboxd", "trakt_rating"],
         "enabled": True,
-        "cron_expression": "0 5 * * *",
+        "cron_expression": "0 0 * * *",
         "config_json": {
             "daily_limit": 900,
             "refresh_after_days": 30,
@@ -70,7 +95,7 @@ DEFAULT_DATA_SOURCES = [
         "provides_ratings": ["rt_critics", "metacritic"],
         "enabled": False,
         "scheduler_mode": "dedicated",
-        "cron_expression": "30 6 * * *",
+        "cron_expression": "0 * * * *",
         "config_json": {
             "daily_limit": 900,
             "refresh_after_days": 45,
@@ -85,7 +110,7 @@ DEFAULT_DATA_SOURCES = [
         ),
         "provides_ratings": ["trakt_rating"],
         "enabled": False,
-        "cron_expression": "30 6 * * 0",
+        "cron_expression": "0 0 * * 0",
         "config_json": {
             "batch_limit": 500,
             "refresh_after_days": 30,

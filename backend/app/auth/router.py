@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 from authlib.integrations.starlette_client import OAuth
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -11,7 +14,7 @@ from app.auth.security import clear_session_cookie, set_session_cookie
 from app.config import get_settings
 from app.database import get_db
 from app.models import User
-from app.schemas import AuthStatusOut, DevLoginIn, UserOut, UserRoleUpdateIn
+from app.schemas import AuthStatusOut, DevLoginIn, UserOut, UserProfileUpdateIn, UserRoleUpdateIn
 from app.seed import ensure_default_ranking_config
 
 router = APIRouter(tags=["auth"])
@@ -165,6 +168,51 @@ def dev_login(payload: DevLoginIn, response: Response, db: Session = Depends(get
 def logout(response: Response):
     clear_session_cookie(response)
     return {"ok": True}
+
+
+_IANA_TZ_RE = re.compile(r"^(UTC|Etc/GMT[+-]?\d{1,2}|[A-Z][A-Za-z0-9_+-]+/[A-Z][A-Za-z0-9_+-]+(?:/[A-Z][A-Za-z0-9_+-]+)?)$")
+
+
+def _validate_timezone(tz_name: str) -> str:
+    cleaned = tz_name.strip()
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Fuso horário não pode ser vazio.",
+        )
+    try:
+        ZoneInfo(cleaned)
+        return cleaned
+    except ZoneInfoNotFoundError:
+        # On minimal Windows environments without the optional `tzdata` package,
+        # ZoneInfo cannot load IANA zones other than local/UTC. Fall back to strict IANA pattern check.
+        try:
+            ZoneInfo("UTC")
+            # tzdata IS installed, so the timezone genuinely does not exist
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Fuso horário IANA inválido: '{cleaned}'.",
+            )
+        except ZoneInfoNotFoundError:
+            if not _IANA_TZ_RE.match(cleaned):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Fuso horário IANA inválido: '{cleaned}'.",
+                )
+            return cleaned
+
+
+@router.put("/api/auth/profile", response_model=UserOut)
+def update_my_profile(
+    payload: UserProfileUpdateIn,
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    """Atualiza preferências de perfil do usuário autenticado (ex.: fuso horário de exibição)."""
+    user.timezone = _validate_timezone(payload.timezone)
+    db.commit()
+    db.refresh(user)
+    return UserOut.model_validate(user)
 
 
 @router.get("/api/admin/users", response_model=list[UserOut])

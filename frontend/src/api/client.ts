@@ -2,6 +2,7 @@ import type {
   AuthStatus,
   CatalogStats,
   CloudSchedulerJob,
+  DailySyncTriggerResponse,
   DataSource,
   JobRun,
   RankingConfig,
@@ -51,6 +52,11 @@ export const api = {
       body: JSON.stringify({ email, name }),
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  updateUserProfile: (payload: { timezone: string }) =>
+    request<User>('/api/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 
   // Catalog
   getCatalogStats: () => request<CatalogStats>('/api/catalog/stats'),
@@ -123,15 +129,14 @@ export const api = {
   getSchedulerOverview: () => request<SchedulerOverview>('/api/admin/scheduler'),
   updateDailySyncScheduler: (payload: {
     schedule: string;
-    time_zone: string;
     enabled: boolean;
   }) =>
     request<CloudSchedulerJob>('/api/admin/scheduler/daily-sync', {
       method: 'PATCH',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, time_zone: 'UTC' }),
     }),
   triggerDailySyncScheduler: () =>
-    request<CloudSchedulerJob>('/api/admin/scheduler/daily-sync/run', { method: 'POST' }),
+    request<DailySyncTriggerResponse>('/api/admin/scheduler/daily-sync/run', { method: 'POST' }),
   triggerSourceRun: (code: string) =>
     request<JobRun>(`/api/admin/sources/${code}/run`, { method: 'POST' }),
   getJobRuns: (limit = 30) => request<JobRun[]>(`/api/admin/jobs/runs?limit=${limit}`),

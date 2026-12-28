@@ -378,6 +378,73 @@ def test_scheduler_mode_skips_dedicated_in_tick_and_syncs_cloud_scheduler(
         )
         assert to_gen.status_code == 200
         assert to_gen.json()["scheduler_mode"] == "daily_sync"
+        assert to_gen.json()["cron_expression"] == "0 0 * * *"
         assert ("delete", "pastime-tmdb") in calls
+
+        # 6. daily_sync rejects non-preset cron expressions, accepts the 4 canonical presets
+        bad_cron = client.patch(
+            "/api/admin/sources/tmdb",
+            json={"scheduler_mode": "daily_sync", "cron_expression": "15 4 * * *"},
+        )
+        assert bad_cron.status_code == 422
+
+        biweekly = client.patch(
+            "/api/admin/sources/tmdb",
+            json={"scheduler_mode": "daily_sync", "cron_expression": "0 0 1,15 * *"},
+        )
+        assert biweekly.status_code == 200
+        assert biweekly.json()["cron_expression"] == "0 0 1,15 * *"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_user_timezone_profile_and_local_daily_sync_chaining(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    monkeypatch.setenv("GCP_PROJECT_ID", "")
+    monkeypatch.setenv("JOB_EXECUTION_MODE", "inline")
+    get_settings.cache_clear()
+    monkeypatch.setattr("app.jobs.router.get_extractor", lambda _code: _FakeExtractor())
+    monkeypatch.setattr("app.jobs.runner.get_extractor", lambda _code: _FakeExtractor())
+
+    try:
+        login = client.post("/api/auth/dev-login", json={"email": "viniciusmayer@gmail.com"})
+        assert login.status_code == 200
+        assert login.json()["timezone"] == "America/Sao_Paulo"
+
+        # Update user timezone to Europe/Lisbon
+        upd = client.put("/api/auth/profile", json={"timezone": "Europe/Lisbon"})
+        assert upd.status_code == 200
+        assert upd.json()["timezone"] == "Europe/Lisbon"
+
+        me = client.get("/api/auth/me")
+        assert me.status_code == 200
+        assert me.json()["user"]["timezone"] == "Europe/Lisbon"
+
+        # Invalid timezone is rejected
+        bad = client.put("/api/auth/profile", json={"timezone": "not a timezone!!!"})
+        assert bad.status_code == 422
+
+        # Local mode trigger of generic daily sync runs enabled daily_sync sources in order,
+        # skipping disabled sources and dedicated sources (omdb)
+        for src in db_session.scalars(select(DataSource)).all():
+            if src.code in ("imdb", "tmdb"):
+                src.enabled = True
+                src.scheduler_mode = "daily_sync"
+            elif src.code == "omdb":
+                src.enabled = True
+                src.scheduler_mode = "dedicated"
+            else:
+                src.enabled = False
+                src.scheduler_mode = "daily_sync"
+        db_session.commit()
+
+        trigger = client.post("/api/admin/scheduler/daily-sync/run")
+        assert trigger.status_code == 200
+        body = trigger.json()
+        assert body["mode"] == "local"
+        assert [item["code"] for item in body["executed"]] == ["imdb", "tmdb"]
+        skipped_map = {item["code"]: item["reason"] for item in body["skipped"]}
+        assert skipped_map.get("omdb") == "dedicated_scheduler"
     finally:
         get_settings.cache_clear()

@@ -60,9 +60,9 @@ class RankingWeights(BaseModel):
     tmdb_rating: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low"))
     trakt_rating: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low"))
     votes: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="medium", direction="desc"))
-    awards: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="off", direction="desc"))
+    awards: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="medium", direction="desc"))
     release_year: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low", direction="asc"))
-    runtime_minutes: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="off", direction="asc"))
+    runtime_minutes: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low", direction="asc"))
 
 
 class RankingConfigOut(BaseModel):

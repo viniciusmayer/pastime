@@ -204,3 +204,23 @@ def test_direction_changes_ranking_and_per_user_isolation(client: TestClient, db
     assert list_u2_after[0]["imdb_id"] == classic.imdb_id
     assert list_u2_after[0]["score_delta"] is not None
     assert list_u2_after[0]["score_delta"] > 0
+
+
+def test_new_user_receives_expected_default_ranking_criteria(client: TestClient):
+    res = client.post("/api/auth/dev-login", json={"email": "newbie@example.com"})
+    assert res.status_code == 200
+
+    cfg = client.get("/api/ranking/config").json()
+    assert cfg["min_votes_filter"] == 1000
+    w = cfg["weights"]
+    assert w["imdb_rating"]["level"] == "high"
+    assert w["rt_critics"]["level"] == "medium"
+    assert w["rt_audience"]["level"] == "medium"
+    assert w["metacritic"]["level"] == "medium"
+    assert w["letterboxd"]["level"] == "medium"
+    assert w["tmdb_rating"]["level"] == "low"
+    assert w["trakt_rating"]["level"] == "low"
+    assert w["release_year"] == {"level": "low", "direction": "asc"}
+    assert w["votes"] == {"level": "medium", "direction": "desc"}
+    assert w["awards"] == {"level": "medium", "direction": "desc"}
+    assert w["runtime_minutes"] == {"level": "low", "direction": "asc"}

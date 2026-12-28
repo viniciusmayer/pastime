@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, CheckCircle2, RefreshCw, Save, Search, Sparkles, Tv } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, RefreshCw, Save, Search, Tv } from 'lucide-react';
 import { api } from '../api/client';
 import type {
   Direction,
-  RankingPreset,
   RankingWeights,
   RecalculateResult,
   RelevanceLevel,
@@ -94,7 +93,7 @@ const METADATA_ROWS: {
     title: 'Premiações e Indicações (escala log)',
     subtitle: 'Prioriza títulos premiados e indicados (Oscars, Emmys, festivais via OMDb)',
     descLabel: 'Mais premiados é melhor',
-    ascLabel: 'Menos premiados (fora do circuito)',
+    ascLabel: 'Menos premiados',
   },
   {
     key: 'runtime_minutes',
@@ -180,8 +179,6 @@ interface RankingConfigPageProps {
 }
 
 export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate }) => {
-  const [presets, setPresets] = useState<RankingPreset[]>([]);
-  const [presetName, setPresetName] = useState('balanced');
   const [weights, setWeights] = useState<RankingWeights | null>(null);
   const [minVotes, setMinVotes] = useState(1000);
   const [myProviders, setMyProviders] = useState<string[]>([]);
@@ -195,10 +192,8 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([api.getRankingPresets(), api.getRankingConfig(), api.getCatalogStats()])
-      .then(([pList, cfg, catalogStats]) => {
-        setPresets(pList);
-        setPresetName(cfg.preset_name);
+    Promise.all([api.getRankingConfig(), api.getCatalogStats()])
+      .then(([cfg, catalogStats]) => {
         setWeights(cfg.weights);
         setMinVotes(cfg.min_votes_filter);
         setMyProviders(cfg.streaming_providers || []);
@@ -250,7 +245,6 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
 
   const setLevel = (key: keyof RankingWeights, level: RelevanceLevel) => {
     if (!weights) return;
-    setPresetName('custom');
     setWeights({
       ...weights,
       [key]: { ...weights[key], level },
@@ -262,18 +256,10 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
     direction: Direction
   ) => {
     if (!weights) return;
-    setPresetName('custom');
     setWeights({
       ...weights,
       [key]: { ...weights[key], direction },
     });
-  };
-
-  const applyPreset = (preset: RankingPreset) => {
-    setPresetName(preset.key);
-    setWeights(preset.weights);
-    setMinVotes(preset.min_votes_filter);
-    setResult(null);
   };
 
   const handleSave = async () => {
@@ -283,7 +269,7 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
     setResult(null);
     try {
       const res = await api.updateRankingConfig({
-        preset_name: presetName,
+        preset_name: 'custom',
         weights,
         min_votes_filter: minVotes,
         streaming_providers: myProviders,
@@ -351,34 +337,6 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
           {error}
         </div>
       )}
-
-      {/* Presets */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-          <Sparkles className="w-4 h-4 text-amber-400" />
-          Perfis Prontos (Presets)
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {presets.map((preset) => {
-            const active = presetName === preset.key;
-            return (
-              <button
-                key={preset.key}
-                type="button"
-                onClick={() => applyPreset(preset)}
-                className={`text-left p-4 rounded-2xl border transition ${
-                  active
-                    ? 'bg-amber-400/15 border-amber-400/50'
-                    : 'bg-cinema-card border-cinema-border hover:border-slate-500'
-                }`}
-              >
-                <div className="font-semibold text-sm text-white">{preset.label}</div>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">{preset.description}</p>
-              </button>
-            );
-          })}
-        </div>
-      </section>
 
       {/* Rating Sources Weights */}
       <section className="rounded-2xl bg-cinema-card border border-cinema-border overflow-hidden">

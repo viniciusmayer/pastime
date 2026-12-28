@@ -233,3 +233,151 @@ def test_admin_can_manually_cancel_running_job(client: TestClient, db_session: S
     # Canceling an already-finished run returns 409
     again = client.post(f"/api/admin/jobs/runs/{active.id}/cancel")
     assert again.status_code == 409
+
+
+def test_scheduler_mode_skips_dedicated_in_tick_and_syncs_cloud_scheduler(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    from app.jobs.cloud_scheduler import CloudSchedulerJobInfo, cloud_scheduler, parse_scheduler_job
+
+    # 1. Verify Cloud Scheduler response parser
+    parsed_ok = parse_scheduler_job(
+        {
+            "name": "projects/p/locations/us-east1/jobs/pastime-daily-sync",
+            "schedule": "0 6 * * *",
+            "timeZone": "UTC",
+            "state": "ENABLED",
+            "httpTarget": {"uri": "https://example.run.app/api/internal/cron/tick"},
+            "lastAttemptTime": "2026-12-28T06:00:00Z",
+            "scheduleTime": "2026-12-29T06:00:00Z",
+            "status": {},
+        }
+    )
+    assert parsed_ok.job_id == "pastime-daily-sync"
+    assert parsed_ok.last_status_ok is True
+    assert parsed_ok.last_status_message == "OK"
+
+    parsed_err = parse_scheduler_job(
+        {
+            "name": "projects/p/locations/us-east1/jobs/pastime-omdb",
+            "schedule": "30 6 * * *",
+            "state": "ENABLED",
+            "lastAttemptTime": "2026-12-28T06:30:00Z",
+            "status": {"code": 4, "message": "DEADLINE_EXCEEDED"},
+        }
+    )
+    assert parsed_err.last_status_ok is False
+    assert parsed_err.last_status_code == 4
+
+    # 2. Verify /tick skips dedicated sources (like omdb)
+    monkeypatch.setenv("CRON_SECRET", "super-secret-cron-token")
+    monkeypatch.setenv("GCP_PROJECT_ID", "pastime-518414")
+    monkeypatch.setenv("GCP_REGION", "us-east1")
+    get_settings.cache_clear()
+
+    now = utcnow()
+    for src in db_session.scalars(select(DataSource)).all():
+        src.enabled = True
+        src.next_run_at = now - timedelta(minutes=5)
+        src.scheduler_mode = "dedicated" if src.code == "omdb" else "daily_sync"
+    db_session.commit()
+
+    monkeypatch.setattr("app.jobs.router.get_extractor", lambda _code: _FakeExtractor())
+    monkeypatch.setattr("app.jobs.runner.get_extractor", lambda _code: _FakeExtractor())
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_list_jobs():
+        return [
+            CloudSchedulerJobInfo(
+                job_id="pastime-daily-sync",
+                full_name="projects/pastime-518414/locations/us-east1/jobs/pastime-daily-sync",
+                schedule="0 6 * * *",
+                time_zone="UTC",
+                state="ENABLED",
+                uri="https://pastime.run.app/api/internal/cron/tick",
+                last_attempt_time="2026-12-28T06:00:00Z",
+                schedule_time="2026-12-29T06:00:00Z",
+                last_status_code=0,
+                last_status_ok=True,
+                last_status_message="OK",
+            ),
+            CloudSchedulerJobInfo(
+                job_id="pastime-omdb",
+                full_name="projects/pastime-518414/locations/us-east1/jobs/pastime-omdb",
+                schedule="30 6 * * *",
+                time_zone="UTC",
+                state="ENABLED",
+                uri="https://pastime.run.app/api/internal/cron/run/omdb",
+                schedule_time="2026-12-29T06:30:00Z",
+                last_status_ok=None,
+                last_status_message="Ainda não executado",
+            ),
+        ]
+
+    def fake_upsert(job_id, **kwargs):
+        calls.append(("upsert", job_id))
+        return CloudSchedulerJobInfo(
+            job_id=job_id,
+            full_name=f"projects/pastime-518414/locations/us-east1/jobs/{job_id}",
+            schedule=kwargs["schedule"],
+            time_zone=kwargs.get("time_zone", "UTC"),
+            state="ENABLED" if kwargs.get("enabled", True) else "PAUSED",
+            uri=kwargs["uri"],
+        )
+
+    def fake_delete(job_id):
+        calls.append(("delete", job_id))
+        return True
+
+    monkeypatch.setattr(cloud_scheduler, "list_jobs", fake_list_jobs)
+    monkeypatch.setattr(cloud_scheduler, "upsert_job", fake_upsert)
+    monkeypatch.setattr(cloud_scheduler, "delete_job", fake_delete)
+
+    try:
+        tick_resp = client.post(
+            "/api/internal/cron/tick",
+            headers={"X-Cron-Secret": "super-secret-cron-token"},
+        )
+        assert tick_resp.status_code == 200
+        tick_data = tick_resp.json()
+        skipped_map = {s["code"]: s["reason"] for s in tick_data["skipped"]}
+        assert skipped_map.get("omdb") == "dedicated_scheduler"
+
+        # 3. Admin overview endpoint returns daily_sync_job and dedicated_jobs["omdb"]
+        assert client.post("/api/auth/dev-login", json={"email": "viniciusmayer@gmail.com"}).status_code == 200
+        ov = client.get("/api/admin/scheduler")
+        assert ov.status_code == 200
+        ov_body = ov.json()
+        assert ov_body["configured"] is True
+        assert ov_body["total_jobs"] == 2
+        assert ov_body["daily_sync_job"]["job_id"] == "pastime-daily-sync"
+        assert "omdb" in ov_body["dedicated_jobs"]
+
+        # 4. Update daily sync cron
+        upd = client.patch(
+            "/api/admin/scheduler/daily-sync",
+            json={"schedule": "15 6 * * *", "time_zone": "UTC", "enabled": True},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["schedule"] == "15 6 * * *"
+        assert ("upsert", "pastime-daily-sync") in calls
+
+        # 5. Switch tmdb to dedicated -> upserts pastime-tmdb; switch back -> deletes pastime-tmdb
+        to_ded = client.patch(
+            "/api/admin/sources/tmdb",
+            json={"scheduler_mode": "dedicated", "cron_expression": "45 6 * * *", "enabled": True},
+        )
+        assert to_ded.status_code == 200
+        assert to_ded.json()["scheduler_mode"] == "dedicated"
+        assert ("upsert", "pastime-tmdb") in calls
+
+        to_gen = client.patch(
+            "/api/admin/sources/tmdb",
+            json={"scheduler_mode": "daily_sync"},
+        )
+        assert to_gen.status_code == 200
+        assert to_gen.json()["scheduler_mode"] == "daily_sync"
+        assert ("delete", "pastime-tmdb") in calls
+    finally:
+        get_settings.cache_clear()

@@ -134,6 +134,7 @@ class DataSource(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     provides_ratings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scheduler_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="daily_sync")  # "daily_sync" | "dedicated"
     cron_expression: Mapped[str] = mapped_column(String(64), nullable=False, default="0 3 * * *")
     config_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

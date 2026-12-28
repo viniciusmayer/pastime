@@ -11,10 +11,23 @@ from sqlalchemy.orm import Session
 from app.auth.deps import require_admin
 from app.config import get_settings
 from app.database import get_db
+from app.jobs.base import sanitize_log_text
+from app.jobs.cloud_scheduler import (
+    CloudSchedulerJobInfo,
+    cloud_scheduler,
+    dedicated_job_id_for_source,
+)
 from app.jobs.registry import get_extractor
 from app.jobs.runner import cancel_job_run, enqueue_source_run, execute_job_run, reap_stale_job_runs
 from app.models import DataSource, JobRun, User, utcnow
-from app.schemas import DataSourceOut, DataSourceUpdateIn, JobRunOut
+from app.schemas import (
+    CloudSchedulerJobOut,
+    DailySyncUpdateIn,
+    DataSourceOut,
+    DataSourceUpdateIn,
+    JobRunOut,
+    SchedulerOverviewOut,
+)
 from app.seed import compute_next_run
 
 router = APIRouter(prefix="/api/admin", tags=["admin-jobs"])
@@ -40,6 +53,22 @@ def _serialize_run(run: JobRun, source: DataSource | None = None) -> JobRunOut:
     )
 
 
+def _serialize_scheduler_job(job: CloudSchedulerJobInfo) -> CloudSchedulerJobOut:
+    return CloudSchedulerJobOut(
+        job_id=job.job_id,
+        schedule=job.schedule,
+        time_zone=job.time_zone,
+        state=job.state,
+        uri=job.uri,
+        attempt_deadline=job.attempt_deadline,
+        last_attempt_time=job.last_attempt_time,
+        schedule_time=job.schedule_time,
+        last_status_code=job.last_status_code,
+        last_status_ok=job.last_status_ok,
+        last_status_message=job.last_status_message,
+    )
+
+
 def _serialize_source(db: Session, source: DataSource) -> DataSourceOut:
     try:
         api_key_configured = get_extractor(source.code).is_api_key_configured()
@@ -55,6 +84,7 @@ def _serialize_source(db: Session, source: DataSource) -> DataSourceOut:
         ).all()
     )
 
+    mode = source.scheduler_mode if source.scheduler_mode in ("daily_sync", "dedicated") else "daily_sync"
     return DataSourceOut(
         id=source.id,
         code=source.code,
@@ -62,6 +92,7 @@ def _serialize_source(db: Session, source: DataSource) -> DataSourceOut:
         description=source.description,
         provides_ratings=source.provides_ratings or [],
         enabled=source.enabled,
+        scheduler_mode=mode,
         cron_expression=source.cron_expression,
         config_json=source.config_json or {},
         api_key_configured=api_key_configured,
@@ -70,6 +101,122 @@ def _serialize_source(db: Session, source: DataSource) -> DataSourceOut:
         next_run_at=source.next_run_at,
         recent_runs=[_serialize_run(r, source) for r in recent_runs],
     )
+
+
+@router.get("/scheduler", response_model=SchedulerOverviewOut)
+def get_cloud_scheduler_overview(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    if not cloud_scheduler.is_configured():
+        return SchedulerOverviewOut(
+            configured=False,
+            project_id=settings.gcp_project_id or None,
+            region=settings.gcp_region or None,
+            alert_email=settings.alert_email,
+        )
+
+    try:
+        jobs = cloud_scheduler.list_jobs()
+    except Exception as exc:
+        return SchedulerOverviewOut(
+            configured=True,
+            project_id=settings.gcp_project_id,
+            region=settings.gcp_region,
+            alert_email=settings.alert_email,
+            error=f"Não foi possível consultar o Google Cloud Scheduler: {sanitize_log_text(exc)[:300]}",
+        )
+
+    source_codes = {s.code for s in db.scalars(select(DataSource)).all()}
+    daily_name = settings.gcp_daily_sync_job_name.strip()
+    daily_job: CloudSchedulerJobOut | None = None
+    dedicated_map: dict[str, CloudSchedulerJobOut] = {}
+
+    for job in jobs:
+        serialized = _serialize_scheduler_job(job)
+        if job.job_id == daily_name:
+            daily_job = serialized
+        else:
+            for code in source_codes:
+                if job.job_id == dedicated_job_id_for_source(code):
+                    dedicated_map[code] = serialized
+                    break
+
+    return SchedulerOverviewOut(
+        configured=True,
+        project_id=settings.gcp_project_id,
+        region=settings.gcp_region,
+        total_jobs=len(jobs),
+        daily_sync_job=daily_job,
+        dedicated_jobs=dedicated_map,
+        alert_email=settings.alert_email,
+    )
+
+
+@router.patch("/scheduler/daily-sync", response_model=CloudSchedulerJobOut)
+def update_daily_sync_scheduler(
+    payload: DailySyncUpdateIn,
+    _admin: User = Depends(require_admin),
+):
+    settings = get_settings()
+    if not cloud_scheduler.is_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Integração com Google Cloud Scheduler não está configurada neste ambiente.",
+        )
+
+    expr = payload.schedule.strip()
+    if not croniter.is_valid(expr):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Expressão cron inválida: '{expr}'. Use o formato padrão de 5 campos (ex.: '0 6 * * *').",
+        )
+
+    if not settings.cron_secret.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CRON_SECRET não configurado no servidor.",
+        )
+
+    uri = f"{cloud_scheduler.target_base_url()}/api/internal/cron/tick"
+    try:
+        updated = cloud_scheduler.upsert_job(
+            settings.gcp_daily_sync_job_name.strip(),
+            schedule=expr,
+            time_zone=payload.time_zone.strip() or "UTC",
+            uri=uri,
+            cron_secret=settings.cron_secret.strip(),
+            enabled=payload.enabled,
+            attempt_deadline="900s",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Erro ao atualizar job no Google Cloud Scheduler: {sanitize_log_text(exc)[:300]}",
+        ) from exc
+
+    return _serialize_scheduler_job(updated)
+
+
+@router.post("/scheduler/daily-sync/run", response_model=CloudSchedulerJobOut)
+def trigger_daily_sync_scheduler(
+    _admin: User = Depends(require_admin),
+):
+    settings = get_settings()
+    if not cloud_scheduler.is_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Integração com Google Cloud Scheduler não está configurada neste ambiente.",
+        )
+    try:
+        job = cloud_scheduler.run_job_now(settings.gcp_daily_sync_job_name.strip())
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Erro ao disparar job no Google Cloud Scheduler: {sanitize_log_text(exc)[:300]}",
+        ) from exc
+    return _serialize_scheduler_job(job)
 
 
 @router.get("/sources", response_model=list[DataSourceOut])
@@ -93,6 +240,8 @@ def update_data_source(
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fonte de dados não encontrada.")
 
+    prev_mode = source.scheduler_mode
+
     if payload.cron_expression is not None:
         expr = payload.cron_expression.strip()
         if not croniter.is_valid(expr):
@@ -105,12 +254,43 @@ def update_data_source(
     if payload.enabled is not None:
         source.enabled = payload.enabled
 
+    if payload.scheduler_mode is not None:
+        source.scheduler_mode = payload.scheduler_mode
+
     if payload.config_json is not None:
         merged = dict(source.config_json or {})
         merged.update(payload.config_json)
         source.config_json = merged
 
     source.next_run_at = compute_next_run(source.cron_expression, source.enabled)
+
+    # Sync dedicated job in Google Cloud Scheduler when configured (production Cloud Run)
+    if cloud_scheduler.is_configured():
+        settings = get_settings()
+        job_id = dedicated_job_id_for_source(source.code)
+        try:
+            if source.scheduler_mode == "dedicated":
+                if not settings.cron_secret.strip():
+                    raise RuntimeError("CRON_SECRET não configurado no servidor.")
+                uri = f"{cloud_scheduler.target_base_url()}/api/internal/cron/run/{source.code}"
+                cloud_scheduler.upsert_job(
+                    job_id,
+                    schedule=source.cron_expression,
+                    time_zone="UTC",
+                    uri=uri,
+                    cron_secret=settings.cron_secret.strip(),
+                    enabled=source.enabled,
+                    attempt_deadline="900s",
+                )
+            elif prev_mode == "dedicated" and source.scheduler_mode == "daily_sync":
+                cloud_scheduler.delete_job(job_id)
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Erro ao sincronizar job '{job_id}' no Google Cloud Scheduler: {sanitize_log_text(exc)[:300]}",
+            ) from exc
+
     db.commit()
     db.refresh(source)
     return _serialize_source(db, source)
@@ -237,6 +417,9 @@ def run_due_cron_sources(
     for source in sources:
         if not source.enabled:
             continue
+        if not force and source.scheduler_mode == "dedicated":
+            skipped.append({"code": source.code, "reason": "dedicated_scheduler"})
+            continue
         if not force and not _is_source_due(source, now):
             skipped.append({"code": source.code, "reason": "not_due"})
             continue
@@ -282,14 +465,20 @@ def run_due_cron_sources(
 @cron_router.post("/run/{code}", response_model=JobRunOut)
 def run_specific_cron_source(
     code: str,
+    force: bool = Query(default=False),
     _auth: None = Depends(_verify_cron_secret),
     db: Session = Depends(get_db),
 ):
-    """Permite ao Google Cloud Scheduler disparar uma fonte específica (ex.: imdb, tmdb, mdblist)."""
+    """Permite ao Google Cloud Scheduler disparar uma fonte específica (ex.: imdb, tmdb, mdblist, omdb)."""
     reap_stale_job_runs(db)
     source = db.scalar(select(DataSource).where(DataSource.code == code))
     if source is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fonte de dados não encontrada.")
+    if not source.enabled and not force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agendamento desta fonte está desativado.",
+        )
 
     active_run = db.scalar(
         select(JobRun).where(

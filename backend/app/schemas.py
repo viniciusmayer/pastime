@@ -197,6 +197,38 @@ class JobRunOut(BaseModel):
     created_at: datetime
 
 
+class CloudSchedulerJobOut(BaseModel):
+    job_id: str
+    schedule: str
+    time_zone: str
+    state: str
+    uri: str
+    attempt_deadline: str | None = None
+    last_attempt_time: str | None = None
+    schedule_time: str | None = None
+    last_status_code: int | None = None
+    last_status_ok: bool | None = None
+    last_status_message: str | None = None
+
+
+class SchedulerOverviewOut(BaseModel):
+    configured: bool
+    project_id: str | None = None
+    region: str | None = None
+    free_tier_limit: int = 3
+    total_jobs: int = 0
+    daily_sync_job: CloudSchedulerJobOut | None = None
+    dedicated_jobs: dict[str, CloudSchedulerJobOut] = Field(default_factory=dict)
+    alert_email: str = ""
+    error: str | None = None
+
+
+class DailySyncUpdateIn(BaseModel):
+    schedule: str
+    time_zone: str = "UTC"
+    enabled: bool = True
+
+
 class DataSourceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -206,6 +238,7 @@ class DataSourceOut(BaseModel):
     description: str
     provides_ratings: list[str]
     enabled: bool
+    scheduler_mode: Literal["daily_sync", "dedicated"] = "daily_sync"
     cron_expression: str
     config_json: dict[str, Any]
     api_key_configured: bool = True
@@ -217,5 +250,6 @@ class DataSourceOut(BaseModel):
 
 class DataSourceUpdateIn(BaseModel):
     enabled: bool | None = None
+    scheduler_mode: Literal["daily_sync", "dedicated"] | None = None
     cron_expression: str | None = None
     config_json: dict[str, Any] | None = None

@@ -98,7 +98,13 @@ def reap_stale_job_runs(db: Session, timeout_minutes: int | None = None) -> int:
         source = db.scalar(select(DataSource).where(DataSource.id == run.source_id))
         _finalize_interrupted_source(db, source, now)
         reaped += 1
-        logger.warning("Job travado #%s (source_id=%s) marcado como failed após timeout.", run.id, run.source_id)
+        logger.error(
+            "JOB_RUN_FAILED source=%s run_id=%s trigger=%s reason=stale_timeout error=%s",
+            source.code if source else run.source_id,
+            run.id,
+            run.trigger_type,
+            msg,
+        )
 
     if reaped > 0:
         db.commit()
@@ -215,7 +221,13 @@ def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None
                 source.last_status = "failed"
                 source.next_run_at = compute_next_run(source.cron_expression, source.enabled)
             session.commit()
-            logger.error("Falha na execução do job %s: %s", job_run_id, sanitize_log_text(exc))
+            logger.error(
+                "JOB_RUN_FAILED source=%s run_id=%s trigger=%s error=%s",
+                source_code,
+                job_run_id,
+                trigger_type,
+                sanitize_log_text(exc)[:500],
+            )
 
         return run
     finally:

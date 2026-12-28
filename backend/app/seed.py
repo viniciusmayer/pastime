@@ -69,7 +69,8 @@ DEFAULT_DATA_SOURCES = [
         ),
         "provides_ratings": ["rt_critics", "metacritic"],
         "enabled": False,
-        "cron_expression": "0 6 * * *",
+        "scheduler_mode": "dedicated",
+        "cron_expression": "30 6 * * *",
         "config_json": {
             "daily_limit": 900,
             "refresh_after_days": 45,
@@ -149,6 +150,7 @@ def seed_initial_data(db: Session) -> None:
                 description=src_data["description"],
                 provides_ratings=src_data["provides_ratings"],
                 enabled=src_data["enabled"],
+                scheduler_mode=src_data.get("scheduler_mode", "daily_sync"),
                 cron_expression=src_data["cron_expression"],
                 config_json=src_data["config_json"],
                 next_run_at=compute_next_run(src_data["cron_expression"], src_data["enabled"]),

@@ -1,12 +1,15 @@
 import type {
   AuthStatus,
   CatalogStats,
+  CloudSchedulerJob,
   DataSource,
   JobRun,
   RankingConfig,
   RankingPreset,
   RankingWeights,
   RecalculateResult,
+  SchedulerMode,
+  SchedulerOverview,
   TitleListResponse,
   User,
   UserTitleState,
@@ -102,12 +105,13 @@ export const api = {
       body: JSON.stringify({ streaming_providers }),
     }),
 
-  // Admin: Sources, Jobs & Users
+  // Admin: Sources, Scheduler, Jobs & Users
   getDataSources: () => request<DataSource[]>('/api/admin/sources'),
   updateDataSource: (
     code: string,
     payload: {
       enabled?: boolean;
+      scheduler_mode?: SchedulerMode;
       cron_expression?: string;
       config_json?: Record<string, unknown>;
     }
@@ -116,6 +120,18 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+  getSchedulerOverview: () => request<SchedulerOverview>('/api/admin/scheduler'),
+  updateDailySyncScheduler: (payload: {
+    schedule: string;
+    time_zone: string;
+    enabled: boolean;
+  }) =>
+    request<CloudSchedulerJob>('/api/admin/scheduler/daily-sync', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  triggerDailySyncScheduler: () =>
+    request<CloudSchedulerJob>('/api/admin/scheduler/daily-sync/run', { method: 'POST' }),
   triggerSourceRun: (code: string) =>
     request<JobRun>(`/api/admin/sources/${code}/run`, { method: 'POST' }),
   getJobRuns: (limit = 30) => request<JobRun[]>(`/api/admin/jobs/runs?limit=${limit}`),

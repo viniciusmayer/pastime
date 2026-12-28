@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     cron_secret: str = ""
     static_dir: str = ""
 
+    # Integração Google Cloud Scheduler & Monitoramento (opcional — ativo em produção no Cloud Run)
+    gcp_project_id: str = ""
+    gcp_region: str = "us-east1"
+    gcp_cloud_run_url: str = ""
+    gcp_daily_sync_job_name: str = "pastime-daily-sync"
+    alert_email: str = "viniciusmayer@gmail.com"
+
     # Rate limits e cooldowns de proteção contra abuso
     ranking_recalc_cooldown_seconds: int = 15
     auth_rate_limit_per_minute: int = 30

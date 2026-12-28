@@ -161,6 +161,34 @@ export interface JobRun {
   created_at: string;
 }
 
+export type SchedulerMode = 'daily_sync' | 'dedicated';
+
+export interface CloudSchedulerJob {
+  job_id: string;
+  schedule: string;
+  time_zone: string;
+  state: string;
+  uri: string;
+  attempt_deadline: string | null;
+  last_attempt_time: string | null;
+  schedule_time: string | null;
+  last_status_code: number | null;
+  last_status_ok: boolean | null;
+  last_status_message: string | null;
+}
+
+export interface SchedulerOverview {
+  configured: boolean;
+  project_id: string | null;
+  region: string | null;
+  free_tier_limit: number;
+  total_jobs: number;
+  daily_sync_job: CloudSchedulerJob | null;
+  dedicated_jobs: Record<string, CloudSchedulerJob>;
+  alert_email: string;
+  error: string | null;
+}
+
 export interface DataSource {
   id: number;
   code: string;
@@ -168,6 +196,7 @@ export interface DataSource {
   description: string;
   provides_ratings: string[];
   enabled: boolean;
+  scheduler_mode: SchedulerMode;
   cron_expression: string;
   config_json: Record<string, unknown>;
   api_key_configured: boolean;

@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag,
+  Trophy,
   Tv,
   X,
 } from 'lucide-react';
@@ -32,10 +33,16 @@ const TYPE_OPTIONS = [
   { value: 'tvMovie', label: 'Telefilmes' },
 ];
 
+const AWARDS_OPTIONS = [
+  { value: 'won', label: 'Premiados' },
+  { value: 'nominated', label: 'Indicados' },
+];
+
 const SORT_OPTIONS = [
   { value: 'score_desc', label: 'Meu Ranking (Maior Score)' },
   { value: 'score_delta_desc', label: 'Maiores altas recentes' },
   { value: 'votes_desc', label: 'Mais votados' },
+  { value: 'awards_desc', label: 'Mais premiados' },
   { value: 'year_asc', label: 'Mais antigos primeiro' },
   { value: 'year_desc', label: 'Mais recentes primeiro' },
 ];
@@ -67,6 +74,7 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
   const [genreMode, setGenreMode] = useState<GenreMode>('or');
   const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
   const [myStreamings, setMyStreamings] = useState(false);
+  const [selectedAwards, setSelectedAwards] = useState<string[]>([]);
   const [yearFrom, setYearFrom] = useState('');
   const [yearTo, setYearTo] = useState('');
   const [scoreFrom, setScoreFrom] = useState('');
@@ -137,6 +145,7 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
           genre_mode: selectedGenres.length > 1 ? genreMode : undefined,
           streaming_provider: selectedProviders.length > 0 ? selectedProviders : undefined,
           my_streamings: myStreamings ? true : undefined,
+          awards: selectedAwards.length > 0 ? selectedAwards : undefined,
           year_from: debouncedRanges.yearFrom.trim() !== '' ? Number(debouncedRanges.yearFrom) : undefined,
           year_to: debouncedRanges.yearTo.trim() !== '' ? Number(debouncedRanges.yearTo) : undefined,
           min_score:
@@ -180,6 +189,7 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
       genreMode,
       selectedProviders,
       myStreamings,
+      selectedAwards,
       debouncedRanges,
       sort,
       page,
@@ -322,11 +332,18 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
     return `${selectedProviders[0]} +${selectedProviders.length - 1}`;
   }, [myStreamings, selectedProviders, userStreamingProviders.length]);
 
+  const awardsSummary = useMemo(() => {
+    if (selectedAwards.length === 0) return 'Premiações (Todas)';
+    if (selectedAwards.length === 2) return 'Premiados ou indicados';
+    return selectedAwards[0] === 'won' ? 'Premiados' : 'Indicados';
+  }, [selectedAwards]);
+
   const hasAnyFilter =
     selectedTypes.length > 0 ||
     selectedGenres.length > 0 ||
     selectedProviders.length > 0 ||
     myStreamings ||
+    selectedAwards.length > 0 ||
     yearFrom.trim() !== '' ||
     yearTo.trim() !== '' ||
     scoreFrom.trim() !== '' ||
@@ -338,6 +355,7 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
     setGenreMode('or');
     setSelectedProviders([]);
     setMyStreamings(false);
+    setSelectedAwards([]);
     setYearFrom('');
     setYearTo('');
     setScoreFrom('');
@@ -411,7 +429,7 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
 
       {/* Filters Bar */}
       <div className="rounded-2xl bg-cinema-card border border-cinema-border p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Multi-select: Types */}
           <MultiSelectDropdown
             placeholder="Todos os tipos"
@@ -545,6 +563,19 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
             }
           />
 
+          {/* Multi-select: Awards ("Premiações") */}
+          <MultiSelectDropdown
+            placeholder="Premiações (Todas)"
+            icon={<Trophy className="w-4 h-4" />}
+            options={AWARDS_OPTIONS}
+            selected={selectedAwards}
+            summaryText={awardsSummary}
+            onChange={(next) => {
+              setSelectedAwards(next);
+              setPage(1);
+            }}
+          />
+
           {/* Year Range */}
           <div className="flex gap-2">
             <input
@@ -606,7 +637,7 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
               setSort(e.target.value);
               setPage(1);
             }}
-            className="px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border text-sm text-white focus:outline-none focus:border-amber-400"
+            className="sm:col-span-2 px-3 py-2 rounded-xl bg-cinema-elevated border border-cinema-border text-sm text-white focus:outline-none focus:border-amber-400"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -670,6 +701,20 @@ export const WatchListPage: React.FC<WatchListPageProps> = ({ user, onNavigate }
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 hover:border-indigo-300"
               >
                 {p}
+                <X className="w-3 h-3" />
+              </button>
+            ))}
+            {selectedAwards.map((a) => (
+              <button
+                key={`award-${a}`}
+                onClick={() => {
+                  setSelectedAwards((prev) => prev.filter((x) => x !== a));
+                  setPage(1);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-200 hover:border-amber-300"
+              >
+                <Trophy className="w-3 h-3 text-amber-400" />
+                {a === 'won' ? 'Premiados' : 'Indicados'}
                 <X className="w-3 h-3" />
               </button>
             ))}

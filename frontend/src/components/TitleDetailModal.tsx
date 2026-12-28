@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, X } from 'lucide-react';
+import { ExternalLink, Trophy, X } from 'lucide-react';
 import type { TitleItem } from '../types';
 import { RatingBadges } from './RatingBadges';
 
@@ -12,6 +12,7 @@ const ATTR_LABELS: Record<string, string> = {
   tmdb_rating: 'TMDb',
   trakt_rating: 'Trakt',
   votes: 'Volume de votos',
+  awards: 'Premiações e indicações',
   release_year: 'Ano de lançamento',
   runtime_minutes: 'Duração',
 };
@@ -74,6 +75,19 @@ export const TitleDetailModal: React.FC<TitleDetailModalProps> = ({ title, onClo
 
         <div className="p-5 space-y-5">
           {title.overview && <p className="text-sm text-slate-300 leading-relaxed">{title.overview}</p>}
+
+          {(title.awards_summary || (title.awards_wins ?? 0) > 0 || (title.awards_nominations ?? 0) > 0) && (
+            <div className="rounded-xl bg-amber-400/10 border border-amber-400/25 px-4 py-3 flex items-start gap-2.5">
+              <Trophy className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-100 space-y-0.5">
+                <div className="font-semibold text-amber-300">Premiações &amp; Indicações</div>
+                <div>
+                  {title.awards_summary ||
+                    `${title.awards_wins ?? 0} prêmio(s) · ${title.awards_nominations ?? 0} indicação(ões)`}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">

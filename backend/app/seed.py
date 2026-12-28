@@ -62,10 +62,10 @@ DEFAULT_DATA_SOURCES = [
     },
     {
         "code": "omdb",
-        "name": "OMDb (Fallback Rotten Tomatoes & Metacritic)",
+        "name": "OMDb (Premiações + Fallback RT & Metacritic)",
         "description": (
-            "Fonte alternativa via OMDb API para complementar notas de Rotten Tomatoes (Tomatometer) "
-            "e Metacritic (Metascore) em títulos ainda não cobertos."
+            "Extrai premiações e indicações (Oscars, Emmys, vitórias e indicações totais) via OMDb API "
+            "e complementa notas de Rotten Tomatoes (Tomatometer) e Metacritic (Metascore)."
         ),
         "provides_ratings": ["rt_critics", "metacritic"],
         "enabled": False,

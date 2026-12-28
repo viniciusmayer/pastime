@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import re
 from typing import Any
 
 import httpx
@@ -13,9 +14,45 @@ from app.models import Title, utcnow
 
 OMDB_API_URL = "https://www.omdbapi.com/"
 
+_WINS_RE = re.compile(r"(\d+)\s+wins?\b", re.IGNORECASE)
+_NOMS_RE = re.compile(r"(\d+)\s+nominations?\b", re.IGNORECASE)
+_LEAD_WON_RE = re.compile(r"\bWon\s+(\d+)\b", re.IGNORECASE)
+_LEAD_NOM_RE = re.compile(r"\bNominated\s+for\s+(\d+)\b", re.IGNORECASE)
+_ANOTHER_RE = re.compile(r"\bAnother\b", re.IGNORECASE)
+
+
+def parse_omdb_awards(raw: str | None) -> tuple[int, int, str | None]:
+    """
+    Parses OMDb's free-form 'Awards' string into (total_wins, total_nominations, clean_summary).
+    Handles both modern ('Won 7 Oscars. 21 wins & 43 nominations total') and legacy
+    ('Won 6 Oscars. Another 50 wins & 28 nominations.') OMDb formats.
+    """
+    if not raw or not isinstance(raw, str):
+        return 0, 0, None
+    summary = raw.strip()
+    if not summary or summary.upper() == "N/A":
+        return 0, 0, None
+
+    wins_match = _WINS_RE.search(summary)
+    noms_match = _NOMS_RE.search(summary)
+    base_wins = int(wins_match.group(1)) if wins_match else 0
+    base_noms = int(noms_match.group(1)) if noms_match else 0
+
+    lead_won = sum(int(m.group(1)) for m in _LEAD_WON_RE.finditer(summary))
+    lead_nom = sum(int(m.group(1)) for m in _LEAD_NOM_RE.finditer(summary))
+
+    if _ANOTHER_RE.search(summary):
+        total_wins = base_wins + lead_won
+        total_noms = base_noms + lead_nom
+    else:
+        total_wins = max(base_wins, lead_won)
+        total_noms = max(base_noms, lead_nom)
+
+    return total_wins, total_noms, summary[:512]
+
 
 class OmdbExtractor(BaseSourceExtractor):
-    """Fetches Rotten Tomatoes (Tomatometer) and Metacritic (Metascore) scores via OMDb API."""
+    """Fetches Awards/Nominations, Rotten Tomatoes (Tomatometer) and Metacritic (Metascore) via OMDb API."""
 
     code = "omdb"
 
@@ -26,7 +63,13 @@ class OmdbExtractor(BaseSourceExtractor):
         stale_cutoff = utcnow() - timedelta(days=refresh_after_days)
         stmt = (
             select(Title)
-            .where(or_(Title.omdb_fetched_at.is_(None), Title.omdb_fetched_at < stale_cutoff))
+            .where(
+                or_(
+                    Title.omdb_fetched_at.is_(None),
+                    Title.omdb_fetched_at < stale_cutoff,
+                    Title.awards_wins.is_(None),
+                )
+            )
             .order_by(nullsfirst(Title.omdb_fetched_at.asc()), Title.imdb_votes.desc().nullslast())
             .limit(daily_limit)
         )
@@ -38,6 +81,14 @@ class OmdbExtractor(BaseSourceExtractor):
 
         if payload.get("Response") != "True":
             return 0
+
+        # Awards & nominations
+        wins, nominations, summary = parse_omdb_awards(payload.get("Awards"))
+        title.awards_wins = wins
+        title.awards_nominations = nominations
+        title.awards_summary = summary
+        if wins > 0 or nominations > 0 or summary is not None:
+            written += 1
 
         # Rotten Tomatoes from Ratings array
         for rating in payload.get("Ratings") or []:

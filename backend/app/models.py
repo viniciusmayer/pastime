@@ -104,6 +104,10 @@ class Title(Base):
     imdb_votes: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     imdb_rating: Mapped[float | None] = mapped_column(Float, nullable=True)
 
+    awards_summary: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    awards_wins: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    awards_nominations: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+
     tmdb_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     mdblist_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     omdb_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

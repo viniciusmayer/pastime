@@ -60,6 +60,7 @@ class RankingWeights(BaseModel):
     tmdb_rating: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low"))
     trakt_rating: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low"))
     votes: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="medium", direction="desc"))
+    awards: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="off", direction="desc"))
     release_year: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="low", direction="asc"))
     runtime_minutes: AttributeWeightConfig = Field(default_factory=lambda: AttributeWeightConfig(level="off", direction="asc"))
 
@@ -136,6 +137,9 @@ class TitleListItemOut(BaseModel):
     poster_url: str | None = None
     streaming_providers: list[dict[str, Any]] = Field(default_factory=list)
     imdb_votes: int | None = None
+    awards_summary: str | None = None
+    awards_wins: int | None = None
+    awards_nominations: int | None = None
     genres: list[str] = Field(default_factory=list)
     ratings: list[TitleRatingOut] = Field(default_factory=list)
     user_score: float | None = None

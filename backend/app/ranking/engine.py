@@ -96,10 +96,19 @@ RANKING_PRESETS: dict[str, dict[str, Any]] = {
 class CatalogBounds:
     log_votes_min: float
     log_votes_max: float
+    log_awards_min: float
+    log_awards_max: float
     year_min: float
     year_max: float
     runtime_min: float
     runtime_max: float
+
+
+def _awards_log_value(awards_wins: int | None, awards_nominations: int | None) -> float | None:
+    if awards_wins is None and awards_nominations is None:
+        return None
+    points = max(0, int(awards_wins or 0)) * 2.0 + max(0, int(awards_nominations or 0)) * 1.0
+    return math.log10(1.0 + points)
 
 
 def _percentile(sorted_values: list[float], pct: float) -> float:
@@ -128,16 +137,20 @@ def _rescale(value: float, low: float, high: float, invert: bool = False) -> flo
 
 def _compute_bounds_from_values(
     votes_list: list[int],
+    awards_log_list: list[float],
     years_list: list[int],
     runtimes_list: list[int],
 ) -> CatalogBounds:
     log_votes = sorted(math.log10(max(1, v)) for v in votes_list if v > 0)
+    log_awards = sorted(awards_log_list)
     years = sorted(float(y) for y in years_list)
     runtimes = sorted(float(rt) for rt in runtimes_list if rt > 0)
 
     return CatalogBounds(
         log_votes_min=log_votes[0] if log_votes else 0.0,
         log_votes_max=log_votes[-1] if log_votes else 6.0,
+        log_awards_min=log_awards[0] if log_awards else 0.0,
+        log_awards_max=log_awards[-1] if log_awards else 2.5,
         year_min=_percentile(years, 0.01) if len(years) >= 20 else (years[0] if years else 1950.0),
         year_max=_percentile(years, 0.99) if len(years) >= 20 else (years[-1] if years else 2026.0),
         runtime_min=_percentile(runtimes, 0.01) if len(runtimes) >= 20 else (runtimes[0] if runtimes else 30.0),
@@ -146,8 +159,14 @@ def _compute_bounds_from_values(
 
 
 def compute_catalog_bounds(titles: list[Title]) -> CatalogBounds:
+    awards_logs = [
+        val
+        for t in titles
+        if (val := _awards_log_value(t.awards_wins, t.awards_nominations)) is not None
+    ]
     return _compute_bounds_from_values(
         votes_list=[t.imdb_votes for t in titles if t.imdb_votes is not None and t.imdb_votes > 0],
+        awards_log_list=awards_logs,
         years_list=[t.release_year for t in titles if t.release_year is not None],
         runtimes_list=[t.runtime_minutes for t in titles if t.runtime_minutes is not None and t.runtime_minutes > 0],
     )
@@ -157,6 +176,8 @@ def _score_title_values(
     *,
     imdb_rating: float | None,
     imdb_votes: int | None,
+    awards_wins: int | None,
+    awards_nominations: int | None,
     release_year: int | None,
     runtime_minutes: int | None,
     rating_map: dict[str, float],
@@ -208,6 +229,27 @@ def _score_title_values(
             "weight": votes_w,
             "level": votes_cfg.level,
             "direction": votes_cfg.direction or "desc",
+        }
+
+    # 2b. Awards & Nominations (log-scaled: wins weighted 2x, nominations 1x)
+    awards_cfg = weights.awards
+    awards_w = LEVEL_WEIGHTS.get(awards_cfg.level, 0.0)
+    awards_log = _awards_log_value(awards_wins, awards_nominations)
+    if awards_w > 0.0 and awards_log is not None:
+        invert_awards = awards_cfg.direction == "asc"
+        norm_awards = _rescale(
+            awards_log,
+            bounds.log_awards_min,
+            bounds.log_awards_max,
+            invert=invert_awards,
+        )
+        weighted_sum += norm_awards * awards_w
+        total_weight += awards_w
+        breakdown["awards"] = {
+            "normalized": round(norm_awards, 2),
+            "weight": awards_w,
+            "level": awards_cfg.level,
+            "direction": awards_cfg.direction or "desc",
         }
 
     # 3. Release year
@@ -270,6 +312,8 @@ def score_single_title(
     return _score_title_values(
         imdb_rating=title.imdb_rating,
         imdb_votes=title.imdb_votes,
+        awards_wins=title.awards_wins,
+        awards_nominations=title.awards_nominations,
         release_year=title.release_year,
         runtime_minutes=title.runtime_minutes,
         rating_map=rating_map,
@@ -302,6 +346,8 @@ def recalculate_user_ranking(db: Session, user: User) -> tuple[int, int]:
         Title.id,
         Title.imdb_rating,
         Title.imdb_votes,
+        Title.awards_wins,
+        Title.awards_nominations,
         Title.release_year,
         Title.runtime_minutes,
     )
@@ -323,10 +369,16 @@ def recalculate_user_ranking(db: Session, user: User) -> tuple[int, int]:
         if tid in eligible_ids:
             ratings_by_title.setdefault(tid, {})[src_code] = float(norm_score)
 
+    awards_logs = [
+        val
+        for row in title_rows
+        if (val := _awards_log_value(row[3], row[4])) is not None
+    ]
     bounds = _compute_bounds_from_values(
         votes_list=[row[2] for row in title_rows if row[2] is not None and row[2] > 0],
-        years_list=[row[3] for row in title_rows if row[3] is not None],
-        runtimes_list=[row[4] for row in title_rows if row[4] is not None and row[4] > 0],
+        awards_log_list=awards_logs,
+        years_list=[row[5] for row in title_rows if row[5] is not None],
+        runtimes_list=[row[6] for row in title_rows if row[6] is not None and row[6] > 0],
     )
 
     existing_scores: dict[int, float] = {
@@ -340,10 +392,12 @@ def recalculate_user_ranking(db: Session, user: User) -> tuple[int, int]:
 
     now = utcnow()
     upsert_rows: list[dict[str, Any]] = []
-    for tid, imdb_rating, imdb_votes, release_year, runtime_minutes in title_rows:
+    for tid, imdb_rating, imdb_votes, awards_wins, awards_nominations, release_year, runtime_minutes in title_rows:
         score, sources_matched, breakdown = _score_title_values(
             imdb_rating=imdb_rating,
             imdb_votes=imdb_votes,
+            awards_wins=awards_wins,
+            awards_nominations=awards_nominations,
             release_year=release_year,
             runtime_minutes=runtime_minutes,
             rating_map=ratings_by_title.get(tid, {}),

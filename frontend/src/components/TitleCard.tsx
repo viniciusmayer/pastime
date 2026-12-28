@@ -7,6 +7,7 @@ import {
   Film,
   TrendingDown,
   TrendingUp,
+  Trophy,
   Users,
 } from 'lucide-react';
 import type { TitleItem } from '../types';
@@ -149,6 +150,30 @@ export const TitleCard: React.FC<TitleCardProps> = ({
           <div className="mt-3">
             <RatingBadges ratings={title.ratings} compact />
           </div>
+
+          {/* Awards & Nominations */}
+          {((title.awards_wins ?? 0) > 0 || (title.awards_nominations ?? 0) > 0) && (
+            <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+              <span
+                title={title.awards_summary || undefined}
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-amber-400/10 text-amber-200 border border-amber-400/25"
+              >
+                <Trophy className="w-3 h-3 text-amber-400 shrink-0" />
+                <span>
+                  {[
+                    (title.awards_wins ?? 0) > 0
+                      ? `${title.awards_wins} ${title.awards_wins === 1 ? 'prêmio' : 'prêmios'}`
+                      : null,
+                    (title.awards_nominations ?? 0) > 0
+                      ? `${title.awards_nominations} ${title.awards_nominations === 1 ? 'ind.' : 'inds.'}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </span>
+            </div>
+          )}
 
           {/* Streaming */}
           {title.streaming_providers.length > 0 && (

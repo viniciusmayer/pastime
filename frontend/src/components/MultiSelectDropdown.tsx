@@ -166,6 +166,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
                   <button
                     key={opt.value}
                     type="button"
+                    title={opt.label}
                     onClick={() => toggleValue(opt.value)}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-xs transition ${
                       isSelected

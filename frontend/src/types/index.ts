@@ -32,6 +32,7 @@ export interface RankingWeights {
   tmdb_rating: AttributeWeightConfig;
   trakt_rating: AttributeWeightConfig;
   votes: AttributeWeightConfig;
+  awards: AttributeWeightConfig;
   release_year: AttributeWeightConfig;
   runtime_minutes: AttributeWeightConfig;
 }
@@ -106,6 +107,9 @@ export interface TitleItem {
   poster_url: string | null;
   streaming_providers: StreamingProvider[];
   imdb_votes: number | null;
+  awards_summary: string | null;
+  awards_wins: number | null;
+  awards_nominations: number | null;
   genres: string[];
   ratings: TitleRating[];
   user_score: number | null;

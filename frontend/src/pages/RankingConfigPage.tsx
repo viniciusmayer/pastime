@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, RefreshCw, Save, Search, Sparkles, Tv } from 'lucide-react';
 import { api } from '../api/client';
 import type {
@@ -69,7 +69,7 @@ const RATING_ROWS: {
 ];
 
 const METADATA_ROWS: {
-  key: 'release_year' | 'votes' | 'runtime_minutes';
+  key: 'release_year' | 'votes' | 'awards' | 'runtime_minutes';
   title: string;
   subtitle: string;
   ascLabel: string;
@@ -90,6 +90,13 @@ const METADATA_ROWS: {
     ascLabel: 'Menos votos (hidden gems)',
   },
   {
+    key: 'awards',
+    title: 'Premiações e Indicações (escala log)',
+    subtitle: 'Prioriza títulos premiados e indicados (Oscars, Emmys, festivais via OMDb)',
+    descLabel: 'Mais premiados é melhor',
+    ascLabel: 'Menos premiados (fora do circuito)',
+  },
+  {
     key: 'runtime_minutes',
     title: 'Duração (minutos)',
     subtitle: 'Útil caso prefira filmes mais enxutos ou épicos mais longos',
@@ -97,6 +104,76 @@ const METADATA_ROWS: {
     descLabel: 'Mais longo é melhor',
   },
 ];
+
+const StreamingPlatformTile: React.FC<{
+  provider: StreamingProviderStat;
+  active: boolean;
+  onToggle: () => void;
+}> = ({ provider, active, onToggle }) => {
+  const nameRef = useRef<HTMLSpanElement | null>(null);
+  const [showTruncatedTooltip, setShowTruncatedTooltip] = useState(false);
+
+  const handleMouseEnter = () => {
+    const el = nameRef.current;
+    if (el && el.scrollWidth > el.clientWidth) {
+      setShowTruncatedTooltip(true);
+    }
+  };
+
+  return (
+    <div
+      className="relative"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={() => setShowTruncatedTooltip(false)}
+    >
+      {showTruncatedTooltip && (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute -top-9 left-1/2 -translate-x-1/2 z-30 whitespace-nowrap rounded-lg bg-slate-950 border border-indigo-400/50 px-2.5 py-1 text-xs font-medium text-white shadow-xl shadow-black/70"
+        >
+          {provider.name}
+        </div>
+      )}
+      <button
+        type="button"
+        title={provider.name}
+        onClick={onToggle}
+        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-left transition ${
+          active
+            ? 'bg-indigo-500/20 border-indigo-400/60 text-white'
+            : 'bg-cinema-elevated border-cinema-border text-slate-300 hover:border-slate-500'
+        }`}
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          {provider.logo_url ? (
+            <img
+              src={provider.logo_url}
+              alt={provider.name}
+              className="w-5 h-5 rounded object-cover shrink-0"
+            />
+          ) : (
+            <Tv className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+          <span ref={nameRef} className="text-xs font-medium truncate">
+            {provider.name}
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5 shrink-0">
+          {provider.count > 0 && (
+            <span className="text-[11px] font-mono text-slate-400">{provider.count}</span>
+          )}
+          <span
+            className={`w-4 h-4 rounded flex items-center justify-center border ${
+              active ? 'bg-indigo-400 border-indigo-400 text-slate-950' : 'border-slate-500'
+            }`}
+          >
+            {active && <Check className="w-3 h-3 stroke-[3]" />}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+};
 
 interface RankingConfigPageProps {
   onNavigate: (page: PageKey) => void;
@@ -180,7 +257,10 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
     });
   };
 
-  const setDirection = (key: 'release_year' | 'votes' | 'runtime_minutes', direction: Direction) => {
+  const setDirection = (
+    key: 'release_year' | 'votes' | 'awards' | 'runtime_minutes',
+    direction: Direction
+  ) => {
     if (!weights) return;
     setPresetName('custom');
     setWeights({
@@ -456,8 +536,8 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
       </section>
 
       {/* My Streaming Platforms */}
-      <section className="rounded-2xl bg-cinema-card border border-cinema-border overflow-hidden">
-        <div className="px-5 py-4 border-b border-cinema-border bg-cinema-elevated/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <section className="rounded-2xl bg-cinema-card border border-cinema-border">
+        <div className="px-5 py-4 rounded-t-2xl border-b border-cinema-border bg-cinema-elevated/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-semibold text-base text-white flex items-center gap-2">
               <Tv className="w-4 h-4 text-indigo-300" />
@@ -535,51 +615,15 @@ export const RankingConfigPage: React.FC<RankingConfigPageProps> = ({ onNavigate
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-80 overflow-y-auto pr-1">
-                {mergedProviders.map((sp) => {
-                  const active = myProviders.includes(sp.name);
-                  return (
-                    <button
-                      key={sp.name}
-                      type="button"
-                      onClick={() => toggleMyProvider(sp.name)}
-                      className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition ${
-                        active
-                          ? 'bg-indigo-500/20 border-indigo-400/60 text-white'
-                          : 'bg-cinema-elevated border-cinema-border text-slate-300 hover:border-slate-500'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        {sp.logo_url ? (
-                          <img
-                            src={sp.logo_url}
-                            alt={sp.name}
-                            className="w-5 h-5 rounded object-cover shrink-0"
-                          />
-                        ) : (
-                          <Tv className="w-4 h-4 text-slate-400 shrink-0" />
-                        )}
-                        <span className="text-xs font-medium truncate">{sp.name}</span>
-                      </span>
-                      <span className="flex items-center gap-1.5 shrink-0">
-                        {sp.count > 0 && (
-                          <span className="text-[10px] font-mono text-slate-400">
-                            {sp.count}
-                          </span>
-                        )}
-                        <span
-                          className={`w-4 h-4 rounded flex items-center justify-center border ${
-                            active
-                              ? 'bg-indigo-400 border-indigo-400 text-slate-950'
-                              : 'border-slate-500'
-                          }`}
-                        >
-                          {active && <Check className="w-3 h-3 stroke-[3]" />}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {mergedProviders.map((sp) => (
+                  <StreamingPlatformTile
+                    key={sp.name}
+                    provider={sp}
+                    active={myProviders.includes(sp.name)}
+                    onToggle={() => toggleMyProvider(sp.name)}
+                  />
+                ))}
               </div>
             </>
           )}

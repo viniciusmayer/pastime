@@ -103,6 +103,9 @@ def _serialize_title(
         poster_url=title.poster_url,
         streaming_providers=title.streaming_providers or [],
         imdb_votes=title.imdb_votes,
+        awards_summary=title.awards_summary,
+        awards_wins=title.awards_wins,
+        awards_nominations=title.awards_nominations,
         genres=sorted([g.name for g in title.genres]),
         ratings=[
             TitleRatingOut(
@@ -196,14 +199,15 @@ def list_ranked_titles(
     genre_mode: Literal["or", "and"] = Query(default="or"),
     streaming_provider: list[str] | None = Query(default=None),
     my_streamings: bool = Query(default=False),
+    awards: list[str] | None = Query(default=None),
     search: str | None = Query(default=None),
     year_from: int | None = Query(default=None),
     year_to: int | None = Query(default=None),
     min_score: float | None = Query(default=None, ge=0.0, le=10.0),
     max_score: float | None = Query(default=None, ge=0.0, le=10.0),
-    sort: Literal["score_desc", "score_delta_desc", "year_desc", "year_asc", "votes_desc"] = Query(
-        default="score_desc"
-    ),
+    sort: Literal[
+        "score_desc", "score_delta_desc", "year_desc", "year_asc", "votes_desc", "awards_desc"
+    ] = Query(default="score_desc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=24, ge=1, le=100),
     user: User = Depends(require_user),
@@ -305,6 +309,14 @@ def list_ranked_titles(
                     ).bindparams(bindparam("streaming_names", value=effective_providers, expanding=True))
                 )
 
+    selected_awards = {a.lower() for a in _flatten_multi_param(awards)}
+    if "won" in selected_awards and "nominated" in selected_awards:
+        conditions.append(or_(Title.awards_wins > 0, Title.awards_nominations > 0))
+    elif "won" in selected_awards:
+        conditions.append(Title.awards_wins > 0)
+    elif "nominated" in selected_awards:
+        conditions.append(Title.awards_nominations > 0)
+
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         conditions.append(
@@ -343,6 +355,12 @@ def list_ranked_titles(
         order_clauses = [Title.release_year.asc().nullslast(), UserTitleRanking.score.desc().nullslast()]
     elif sort == "votes_desc":
         order_clauses = [Title.imdb_votes.desc().nullslast(), UserTitleRanking.score.desc().nullslast()]
+    elif sort == "awards_desc":
+        order_clauses = [
+            Title.awards_wins.desc().nullslast(),
+            Title.awards_nominations.desc().nullslast(),
+            UserTitleRanking.score.desc().nullslast(),
+        ]
     else:
         order_clauses = [
             UserTitleRanking.score.desc().nullslast(),

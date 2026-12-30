@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hmac
+import logging
+import time
 from datetime import timezone
 
 from croniter import croniter
@@ -33,6 +35,11 @@ from app.seed import DAILY_SYNC_CRON_PRESETS, compute_next_run, normalize_daily_
 
 router = APIRouter(prefix="/api/admin", tags=["admin-jobs"])
 cron_router = APIRouter(prefix="/api/internal/cron", tags=["internal-cron"])
+logger = logging.getLogger("pastime.jobs")
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 def _serialize_run(run: JobRun, source: DataSource | None = None) -> JobRunOut:
@@ -443,13 +450,18 @@ def _run_generic_daily_sync_chain(
     triggered_by_user_id: str | None = None,
     force_due: bool = False,
     execute_inline: bool = True,
+    time_budget_seconds: float | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """
     Executes (or enqueues) enabled `daily_sync` sources sequentially in `DataSource.id` order.
     Sources configured as `dedicated` are always skipped so they run only on their own scheduler.
+    When `execute_inline=True`, user rankings are recalculated once at the end of the chain
+    if any source created or updated items.
     """
     reap_stale_job_runs(db)
     now = utcnow()
+    chain_start = _monotonic()
+    any_data_changed = False
     sources = list(db.scalars(select(DataSource).order_by(DataSource.id.asc())).all())
     executed: list[dict] = []
     skipped: list[dict] = []
@@ -482,13 +494,28 @@ def _run_generic_daily_sync_chain(
             skipped.append({"code": source.code, "reason": "already_active"})
             continue
 
+        if (
+            execute_inline
+            and time_budget_seconds is not None
+            and time_budget_seconds > 0
+            and (_monotonic() - chain_start) >= time_budget_seconds
+        ):
+            skipped.append({"code": source.code, "reason": "time_budget_exceeded"})
+            continue
+
         run = enqueue_source_run(
             db,
             source,
             trigger_type=trigger_type,
             triggered_by_user_id=triggered_by_user_id,
         )
-        finished = (execute_job_run(run.id, db=db) or run) if execute_inline else run
+        finished = (
+            (execute_job_run(run.id, db=db, recalculate_rankings=False) or run)
+            if execute_inline
+            else run
+        )
+        if execute_inline and (finished.items_created > 0 or finished.items_updated > 0):
+            any_data_changed = True
         executed.append(
             {
                 "code": source.code,
@@ -499,6 +526,13 @@ def _run_generic_daily_sync_chain(
                 "items_updated": finished.items_updated,
             }
         )
+
+    if execute_inline and any_data_changed:
+        from app.ranking.engine import recalculate_all_users_rankings
+
+        logger.info("[daily_sync] Recalculando rankings personalizados dos usuários ativos (1x ao final da cadeia)...")
+        users_updated = recalculate_all_users_rankings(db)
+        logger.info("[daily_sync] Rankings recalculados para %s usuário(s).", users_updated)
 
     return executed, skipped
 
@@ -521,6 +555,7 @@ def run_due_cron_sources(
         trigger_type="cron",
         force_due=force,
         execute_inline=True,
+        time_budget_seconds=float(get_settings().cron_tick_time_budget_seconds),
     )
     return {
         "checked_at": now.isoformat(),

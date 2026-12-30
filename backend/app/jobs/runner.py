@@ -138,7 +138,12 @@ def cancel_job_run(db: Session, job_run_id: int, reason: str | None = None) -> J
     return run
 
 
-def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None:
+def execute_job_run(
+    job_run_id: int,
+    db: Session | None = None,
+    *,
+    recalculate_rankings: bool = True,
+) -> JobRun | None:
     """Executes a single queued JobRun, persists metrics/logs, and refreshes user rankings."""
     owns_session = db is None
     session = SessionLocal() if owns_session else db
@@ -191,7 +196,7 @@ def execute_job_run(job_run_id: int, db: Session | None = None) -> JobRun | None
             run.status = "partial" if result.partial else "success"
             run.finished_at = utcnow()
 
-            if result.items_created > 0 or result.items_updated > 0:
+            if recalculate_rankings and (result.items_created > 0 or result.items_updated > 0):
                 from app.ranking.engine import recalculate_all_users_rankings
 
                 log_fn("Recalculando rankings personalizados dos usuários ativos...")

@@ -264,3 +264,155 @@ def test_tmdb_allows_same_tmdb_id_for_movie_and_tv_series(db_session: Session):
     assert series.tmdb_id == 269
     assert series.pt_br_title == "Lances da Vida"
 
+
+def test_mdblist_run_bulk_upserts_and_preserves_retry_on_503_and_stops_on_429(
+    db_session: Session, monkeypatch
+):
+    import httpx
+    from app.config import get_settings
+
+    monkeypatch.setenv("MDBLIST_API_KEY", "test-mdblist-key")
+    get_settings.cache_clear()
+
+    t1 = Title(
+        imdb_id="tt0000001",
+        title_type="movie",
+        primary_title="Movie One",
+        imdb_votes=100_000,
+        streaming_providers=[],
+    )
+    t2 = Title(
+        imdb_id="tt0000002",
+        title_type="movie",
+        primary_title="Movie Two",
+        imdb_votes=90_000,
+        streaming_providers=[],
+    )
+    t3 = Title(
+        imdb_id="tt0000003",
+        title_type="movie",
+        primary_title="Movie Three",
+        imdb_votes=80_000,
+        streaming_providers=[],
+    )
+    db_session.add_all([t1, t2, t3])
+    db_session.commit()
+
+    def fake_get(self, url, params=None, **kwargs):
+        imdb_id = (params or {}).get("i")
+        req = httpx.Request("GET", url, params=params)
+        if imdb_id == "tt0000001":
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "ratings": [
+                        {"source": "tomatoes", "value": 88, "score": 88, "votes": 100},
+                        {"source": "letterboxd", "value": 4.2, "score": 84, "votes": 5000},
+                    ]
+                },
+            )
+        if imdb_id == "tt0000002":
+            return httpx.Response(503, request=req)
+        return httpx.Response(429, request=req)
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    try:
+        logs: list[str] = []
+        res = MdbListExtractor().run(db_session, {"daily_limit": 10}, logs.append)
+        assert res.partial is True
+        assert res.items_processed == 1
+        assert res.items_updated == 1
+
+        db_session.expire_all()
+        r1 = db_session.scalar(select(Title).where(Title.imdb_id == "tt0000001"))
+        r2 = db_session.scalar(select(Title).where(Title.imdb_id == "tt0000002"))
+        r3 = db_session.scalar(select(Title).where(Title.imdb_id == "tt0000003"))
+        assert r1 is not None and r1.mdblist_fetched_at is not None
+        assert r2 is not None and r2.mdblist_fetched_at is None
+        assert r3 is not None and r3.mdblist_fetched_at is None
+
+        ratings = {
+            r.source_code: r.normalized_score
+            for r in db_session.scalars(select(TitleRating).where(TitleRating.title_id == r1.id)).all()
+        }
+        assert ratings["rt_critics"] == 8.8
+        assert ratings["letterboxd"] == 8.4
+    finally:
+        get_settings.cache_clear()
+
+
+def test_trakt_run_stops_partially_on_http_420(db_session: Session, monkeypatch):
+    import httpx
+    from app.config import get_settings
+
+    monkeypatch.setenv("TRAKT_CLIENT_ID", "test-trakt-id")
+    get_settings.cache_clear()
+
+    t1 = Title(
+        imdb_id="tt1000001",
+        title_type="movie",
+        primary_title="Trakt One",
+        imdb_votes=100_000,
+        streaming_providers=[],
+    )
+    t2 = Title(
+        imdb_id="tt1000002",
+        title_type="movie",
+        primary_title="Trakt Two",
+        imdb_votes=90_000,
+        streaming_providers=[],
+    )
+    t3 = Title(
+        imdb_id="tt1000003",
+        title_type="movie",
+        primary_title="Trakt Three",
+        imdb_votes=80_000,
+        streaming_providers=[],
+    )
+    db_session.add_all([t1, t2, t3])
+    db_session.commit()
+
+    requested: list[str] = []
+
+    def fake_get(self, url, params=None, **kwargs):
+        requested.append(url)
+        req = httpx.Request("GET", url, params=params)
+        if url.endswith("tt1000001"):
+            return httpx.Response(
+                200,
+                request=req,
+                json=[
+                    {
+                        "type": "movie",
+                        "movie": {"rating": 8.2, "votes": 1200, "ids": {"slug": "trakt-one"}},
+                    }
+                ],
+            )
+        return httpx.Response(420, request=req)
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    try:
+        logs: list[str] = []
+        res = TraktExtractor().run(db_session, {"batch_limit": 10}, logs.append)
+        assert res.partial is True
+        assert res.items_processed == 1
+        assert res.items_updated == 1
+        assert len(requested) == 2
+        assert not any(url.endswith("tt1000003") for url in requested)
+
+        db_session.expire_all()
+        r1 = db_session.scalar(select(Title).where(Title.imdb_id == "tt1000001"))
+        r2 = db_session.scalar(select(Title).where(Title.imdb_id == "tt1000002"))
+        r3 = db_session.scalar(select(Title).where(Title.imdb_id == "tt1000003"))
+        assert r1 is not None and r1.trakt_fetched_at is not None
+        assert r2 is not None and r2.trakt_fetched_at is None
+        assert r3 is not None and r3.trakt_fetched_at is None
+
+        rating = db_session.scalar(select(TitleRating).where(TitleRating.title_id == r1.id))
+        assert rating is not None
+        assert rating.source_code == "trakt_rating"
+        assert rating.normalized_score == 8.2
+    finally:
+        get_settings.cache_clear()
+

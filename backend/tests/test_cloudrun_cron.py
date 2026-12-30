@@ -448,3 +448,82 @@ def test_user_timezone_profile_and_local_daily_sync_chaining(
         assert skipped_map.get("omdb") == "dedicated_scheduler"
     finally:
         get_settings.cache_clear()
+
+
+def test_cron_tick_recalculates_rankings_once_for_entire_chain(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    monkeypatch.setenv("CRON_SECRET", "super-secret-cron-token")
+    get_settings.cache_clear()
+
+    now = utcnow()
+    for src in db_session.scalars(select(DataSource)).all():
+        if src.code in ("imdb", "tmdb"):
+            src.enabled = True
+            src.scheduler_mode = "daily_sync"
+            src.next_run_at = now - timedelta(minutes=5)
+        else:
+            src.enabled = False
+    db_session.commit()
+
+    monkeypatch.setattr("app.jobs.router.get_extractor", lambda _code: _FakeExtractor())
+    monkeypatch.setattr("app.jobs.runner.get_extractor", lambda _code: _FakeExtractor())
+
+    recalc_calls = 0
+
+    def fake_recalc(_db):
+        nonlocal recalc_calls
+        recalc_calls += 1
+        return 1
+
+    monkeypatch.setattr("app.ranking.engine.recalculate_all_users_rankings", fake_recalc)
+
+    try:
+        resp = client.post(
+            "/api/internal/cron/tick",
+            headers={"X-Cron-Secret": "super-secret-cron-token"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert [item["code"] for item in data["executed"]] == ["imdb", "tmdb"]
+        assert recalc_calls == 1
+    finally:
+        get_settings.cache_clear()
+
+
+def test_cron_tick_respects_time_budget_and_skips_remaining_sources(
+    client: TestClient, db_session: Session, monkeypatch
+):
+    monkeypatch.setenv("CRON_SECRET", "super-secret-cron-token")
+    monkeypatch.setenv("CRON_TICK_TIME_BUDGET_SECONDS", "10")
+    get_settings.cache_clear()
+
+    now = utcnow()
+    for src in db_session.scalars(select(DataSource)).all():
+        if src.code in ("imdb", "tmdb"):
+            src.enabled = True
+            src.scheduler_mode = "daily_sync"
+            src.next_run_at = now - timedelta(minutes=5)
+        else:
+            src.enabled = False
+    db_session.commit()
+
+    monkeypatch.setattr("app.jobs.router.get_extractor", lambda _code: _FakeExtractor())
+    monkeypatch.setattr("app.jobs.runner.get_extractor", lambda _code: _FakeExtractor())
+
+    # 1st call = chain_start (0.0), 2nd call = before imdb (1.0 -> OK), 3rd call = before tmdb (15.0 -> over budget)
+    clock_values = iter([0.0, 1.0, 15.0])
+    monkeypatch.setattr("app.jobs.router._monotonic", lambda: next(clock_values, 15.0))
+
+    try:
+        resp = client.post(
+            "/api/internal/cron/tick",
+            headers={"X-Cron-Secret": "super-secret-cron-token"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert [item["code"] for item in data["executed"]] == ["imdb"]
+        skipped_map = {item["code"]: item["reason"] for item in data["skipped"]}
+        assert skipped_map.get("tmdb") == "time_budget_exceeded"
+    finally:
+        get_settings.cache_clear()

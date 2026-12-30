@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.models import TitleRating, utcnow
@@ -96,6 +98,65 @@ def upsert_title_rating(
         existing.source_url = safe_url
     existing.fetched_at = utcnow()
     return False
+
+
+def bulk_upsert_title_ratings(db: Session, rows: list[dict[str, Any]]) -> int:
+    """
+    Bulk inserts or updates `title_ratings` rows using dialect-specific `ON CONFLICT DO UPDATE`.
+    Deduplicates by `(title_id, source_code)` (last wins) to avoid PostgreSQL CardinalityViolation.
+    Preserves existing `vote_count` and `source_url` when incoming values are NULL.
+    """
+    if not rows:
+        return 0
+
+    now = utcnow()
+    deduped: dict[tuple[int, str], dict[str, Any]] = {}
+    for row in rows:
+        title_id = int(row["title_id"])
+        source_code = str(row["source_code"])
+        clamped = round(max(0.0, min(10.0, float(row["normalized_score"]))), 2)
+        safe_url = sanitize_http_url(row.get("source_url"))
+        deduped[(title_id, source_code)] = {
+            "title_id": title_id,
+            "source_code": source_code,
+            "provider_code": str(row["provider_code"]),
+            "raw_score": float(row["raw_score"]),
+            "raw_scale": str(row["raw_scale"]),
+            "normalized_score": clamped,
+            "vote_count": int(row["vote_count"]) if row.get("vote_count") is not None else None,
+            "source_url": safe_url,
+            "fetched_at": row.get("fetched_at") or now,
+        }
+
+    prepared = list(deduped.values())
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        insert_fn = pg_insert
+        chunk_size = 500
+    elif dialect == "sqlite":
+        insert_fn = sqlite_insert
+        chunk_size = 50
+    else:
+        raise RuntimeError(f"Dialeto SQL não suportado para bulk upsert: {dialect}")
+
+    for idx in range(0, len(prepared), chunk_size):
+        chunk = prepared[idx : idx + chunk_size]
+        ins = insert_fn(TitleRating).values(chunk)
+        stmt = ins.on_conflict_do_update(
+            index_elements=["title_id", "source_code"],
+            set_={
+                "provider_code": ins.excluded.provider_code,
+                "raw_score": ins.excluded.raw_score,
+                "raw_scale": ins.excluded.raw_scale,
+                "normalized_score": ins.excluded.normalized_score,
+                "vote_count": func.coalesce(ins.excluded.vote_count, TitleRating.vote_count),
+                "source_url": func.coalesce(ins.excluded.source_url, TitleRating.source_url),
+                "fetched_at": ins.excluded.fetched_at,
+            },
+        )
+        db.execute(stmt)
+
+    return len(prepared)
 
 
 class BaseSourceExtractor(ABC):
